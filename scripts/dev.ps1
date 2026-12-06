@@ -14,6 +14,7 @@ Fast build, patch, install, hot-reload, and live debug CLI for Phoenix Unlock.
 .\scripts\dev.ps1 -Eval "phoenix.ui.root()"
 .\scripts\dev.ps1 -Test               # Run fast desktop Rust unit tests (phoenix-ui-mobile, phoenix-ui-desktop, phoenix-wire)
 .\scripts\dev.ps1 -Desktop            # Same loop for Desktop Phoenix: build, copy plugins, restart Discord through the injector
+.\scripts\dev.ps1 -Desktop -Release -Install  # Build release and install it as the shortcut's Sunbird
 .\scripts\dev.ps1 -Desktop -Logs      # Any debug-shell command above, against Desktop Phoenix (no adb)
 .\scripts\dev.ps1 -Desktop -Events MESSAGE  # Gateway events, Discord's API requests and native hook hits on desktop
 .\scripts\dev.ps1 -Desktop -Eval "phoenix.native.strings('MESSAGE_CREATE')"
@@ -25,6 +26,7 @@ param(
    [switch]$Release,
    [switch]$SkipBuild,
    [switch]$NoInstall,
+   [switch]$Install,
    [switch]$NoLaunch,
    [switch]$Test,
    [switch]$Desktop,
@@ -244,6 +246,10 @@ if ($Desktop) {
       (Get-Content (Join-Path $RepoRoot "web\plugins\index.json") -Raw | ConvertFrom-Json) |
          Where-Object { $_.name -ne "example" } |
          ForEach-Object { Copy-Item (Resolve-Path (Join-Path $RepoRoot "web\plugins\$($_.name).*") | Where-Object { $_.Path -match '\.(js|wasm)$' }) $pluginDir -Force }
+
+      if ($Install) {
+         & (Join-Path $PSScriptRoot "install-desktop.ps1") -Profile $profileName
+      }
 
       if (-not $NoLaunch) {
          Get-Process Discord, DiscordDevelopment -ErrorAction SilentlyContinue |
