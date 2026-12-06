@@ -206,7 +206,7 @@ pub fn context_object<'js>(ctx: &Ctx<'js>, context: &UiContext) -> rquickjs::Res
          let embeds = RawValue::from_string("[]".to_owned())
             .map_err(|err| Exception::throw_internal(&ctx, &err.to_string()))?;
          let options = local::Options {
-            author:   "Phoenix",
+            author:   phoenix_runtime::local::AuthorKind::App("Phoenix"),
             guild_id: None,
             embeds:   &embeds,
          };
