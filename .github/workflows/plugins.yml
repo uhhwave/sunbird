@@ -1,0 +1,63 @@
+name: plugins
+
+# The fork's fast gate: every plugin is statically checked, compiled for wasm,
+# bundled, and the ported ones must stay labeled. The upstream `ci.yml` builds
+# the Android and desktop hosts; this runs in seconds and catches the mistakes
+# plugin authors make most often.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plugins:
+    name: Check and bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            plugins -> target
+      - name: Static plugin checks
+        run: bun scripts/check-plugin.ts --all --strict
+      - name: Compile every wasm plugin
+        run: cargo check --locked --manifest-path plugins/Cargo.toml --workspace --target wasm32-unknown-unknown
+      - name: Packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binaryen
+          sudo npm install -g esbuild
+      - name: Bundle plugins and the site index
+        env:
+          ESBUILD: esbuild
+        run: node web/tools/bundle-plugins.ts
+      - name: Ported plugins stay marked
+        run: |
+          node -e '
+            const index = require("./web/plugins/index.json");
+            const ported = index.filter((plugin) => plugin.badge === "Ported");
+            if (ported.length < 17) {
+              console.error(`expected at least 17 ported plugins, found ${ported.length}`);
+              process.exit(1);
+            }
+            console.log(`${ported.length} ported plugins marked`);
+          '
