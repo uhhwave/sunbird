@@ -2522,7 +2522,7 @@ fn render_header(b: &Builder, total: usize, enabled: usize) -> RawDiv {
    // The styled lines need optional symbols; a build without them still names
    // Sunbird and its version through the required text block.
    match (
-      b.text_line_weighted("Sunbird", text, 22.0, Some(600.0)),
+      b.text_line_weighted("Sunbird", text, 20.0, Some(600.0)),
       b.text_line(&counts, muted, 14.0),
    ) {
       (Some(title), Some(sub)) => {
@@ -2738,7 +2738,7 @@ fn render_grid(
 ) -> RawDiv {
    let pal = crate::mana_theme::sunbird_palette();
    let text = crate::mana_theme::color_to_hsla(pal.text, None);
-   if let Some(label) = b.text_line(&format!("{title} ({})", cards.len()), text, 16.0) {
+   if let Some(label) = b.text_line(&format!("{title} ({})", cards.len()), text, 15.0) {
       root = b.push_div(root, label);
    }
    if cards.is_empty() {
@@ -2765,8 +2765,8 @@ fn render_grid(
    b.push_div(root, grid)
 }
 
-/// A half-width card: `title` with `badge` and `controls` at its right, and
-/// `desc` under them across the whole card.
+/// A half-width card: `title` with `controls` at its right, `desc` under them,
+/// and `badge` on a row of its own below, so a badge never squeezes the title.
 fn grid_card(
    b: &Builder,
    title: &str,
@@ -2798,8 +2798,8 @@ fn grid_card(
    // Without text elements the title and description stay one Mana block
    // beside the controls.
    let (mut head, body) = match (
-      b.text_line_weighted(title, text, 16.0, Some(600.0)),
-      b.text_line(desc, muted, 14.0).filter(|_| !desc.is_empty()),
+      b.text_line_weighted(title, text, 15.0, Some(600.0)),
+      b.text_line(desc, muted, 13.0).filter(|_| !desc.is_empty()),
    ) {
       (Some(head), body) => (head, body),
       (None, _) => (b.text_block(title, desc), None),
@@ -2808,17 +2808,16 @@ fn grid_card(
       s.length(s.at.min_size[0], gpui_px(0.0));
       s.float(s.at.flex_shrink, 1.0);
    });
-   let mut corner = b.h_row(8.0, false);
-   b.style_div(&mut corner, |s| s.float(s.at.flex_shrink, 0.0));
-   if let Some(badge) = badge {
-      corner = b.push_div(corner, badge);
-   }
    let row = b.push_div(b.h_row(12.0, true), head);
-   card = b.push_div(card, b.push_div(row, b.push_div(corner, controls)));
-   match body {
-      Some(body) => b.push_div(card, body),
-      None => card,
+   card = b.push_div(card, b.push_div(row, controls));
+   if let Some(body) = body {
+      card = b.push_div(card, body);
    }
+   if let Some(badge) = badge {
+      // A row keeps a pill at its own width in the card's stretched column.
+      card = b.push_div(card, b.push_div(b.h_row(6.0, false), badge));
+   }
+   card
 }
 
 /// The filters, then the plugins as a grid of cards. A card's gear or info
@@ -2926,19 +2925,19 @@ fn plugin_card(b: &Builder, plugin: &phoenix_runtime::PluginInfo) -> RawDiv {
          ),
       );
    }
-   let mut badges = b.h_row(6.0, false);
-   let mut any = false;
-   if let Some(badge) = b.compat_badge(DesktopCompat::of(&plugin.name, &plugin.header.platform)) {
-      badges = b.push_div(badges, badge);
-      any = true;
-   }
-   if let Some(label) = plugin.header.badge.as_deref() {
+   let compat = b.compat_badge(DesktopCompat::of(&plugin.name, &plugin.header.platform));
+   let chip = plugin.header.badge.as_deref().and_then(|label| {
       let tint =
          crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().positive, None);
-      if let Some(chip) = b.chip(label, tint, 0.16) {
-         badges = b.push_div(badges, chip);
-         any = true;
-      }
+      b.chip(label, tint, 0.16)
+   });
+   let any = compat.is_some() || chip.is_some();
+   let mut badges = b.h_row(6.0, false);
+   if let Some(badge) = compat {
+      badges = b.push_div(badges, badge);
+   }
+   if let Some(chip) = chip {
+      badges = b.push_div(badges, chip);
    }
    let badge = any.then_some(badges);
    grid_card(b, &plugin.name, &desc, badge, controls)
