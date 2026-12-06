@@ -209,21 +209,41 @@ impl DesktopHost for Host {
       spawn_reaped(Command::new("xdg-open").arg(target))
    }
 
-   fn pick_js_path() -> Option<PathBuf> {
+   fn pick_path(kind: &str) -> Option<PathBuf> {
+      let (title, filter) = match kind {
+         "js" => ("Install Sunbird Plugin (.js)", "JavaScript Plugins | *.js"),
+         "audio" => (
+            "Choose an audio file",
+            "Audio Files | *.ogg *.opus *.mp3 *.wav *.flac *.m4a *.aac",
+         ),
+         "image" => (
+            "Choose an image",
+            "Images | *.png *.jpg *.jpeg *.gif *.webp",
+         ),
+         _ => ("Choose a file", "All Files | *"),
+      };
+      let kdialog_filter = match kind {
+         "js" => "*.js|JavaScript Plugins",
+         "audio" => "*.ogg *.opus *.mp3 *.wav *.flac *.m4a *.aac|Audio Files",
+         "image" => "*.png *.jpg *.jpeg *.gif *.webp|Images",
+         _ => "*|All Files",
+      };
+      let title_arg = format!("--title={title}");
+      let filter_arg = format!("--file-filter={filter}");
       let mut zenity = Command::new("zenity");
       zenity.args([
          "--file-selection",
-         "--title=Install Sunbird Plugin (.js)",
-         "--file-filter=JavaScript Plugins | *.js",
+         title_arg.as_str(),
+         filter_arg.as_str(),
          "--file-filter=All Files | *",
       ]);
       let mut kdialog = Command::new("kdialog");
       kdialog.args([
          "--title",
-         "Install Sunbird Plugin (.js)",
+         title,
          "--getopenfilename",
          ".",
-         "*.js|JavaScript Plugins",
+         kdialog_filter,
       ]);
       // The first dialog that starts decides; a cancel there is final.
       let output = [zenity, kdialog]

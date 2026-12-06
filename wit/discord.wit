@@ -85,7 +85,19 @@ interface discord-write {
       body: option<string>,
    }
 
+   /// A body that is not JSON, like a multipart upload.
+   record raw-write {
+      method: write-method,
+      path: string,
+      /// The request's whole `Content-Type`, including a multipart boundary.
+      content-type: string,
+      body: list<u8>,
+   }
+
    send: async func(request: write) -> result<response, request-error>;
+   /// Sends `body` with `content-type` as the user, for uploads and other bodies `send`
+   /// cannot carry as JSON.
+   send-bytes: async func(request: raw-write) -> result<response, request-error>;
    /// Runs one of the client's own named commands, like `list_guilds`, with a JSON object of
    /// arguments, and returns its JSON result. Desktop only. Many act as the account.
    command: async func(name: string, args: string) -> result<string, string>;

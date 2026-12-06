@@ -1365,6 +1365,10 @@ impl Platform for Desktop {
       Ok(u32::try_from(picked).ok())
    }
 
+   fn pick_file(&self, kind: &str) -> Option<(String, Vec<u8>)> {
+      phoenix_ui_desktop::pick_file(kind)
+   }
+
    fn action_added(&self, action: &WasmAction) {
       context_menu::wasm_added(action);
    }

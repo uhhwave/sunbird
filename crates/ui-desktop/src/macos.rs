@@ -189,16 +189,17 @@ impl DesktopHost for Host {
       spawn_reaped(Command::new("/usr/bin/open").arg("--").arg(target))
    }
 
-   fn pick_js_path() -> Option<PathBuf> {
+   fn pick_path(kind: &str) -> Option<PathBuf> {
       // SAFETY: only reads the calling thread's identity.
       if unsafe { pthread_main_np() } != 0 {
          // SAFETY: on the main thread inside its run loop's autorelease pool.
-         return unsafe { pick_js_open_panel() };
+         return unsafe { pick_open_panel(kind) };
       }
+      let kind = kind.to_owned();
       let (tx, rx) = mpsc::channel();
       on_main(move || {
          // SAFETY: on the main thread inside its autorelease pool.
-         let picked = unsafe { pick_js_open_panel() };
+         let picked = unsafe { pick_open_panel(&kind) };
          let _ = tx.send(picked);
       });
       rx.recv().ok().flatten()
@@ -310,8 +311,20 @@ unsafe fn write_pasteboard(text: &str) -> bool {
 /// # Safety
 ///
 /// Must run on the main thread inside an autorelease pool.
-unsafe fn pick_js_open_panel() -> Option<PathBuf> {
+unsafe fn pick_open_panel(kind: &str) -> Option<PathBuf> {
    const MODAL_OK: isize = 1;
+   let (title, types) = match kind {
+      "js" => ("Install Sunbird Plugin (.js)", &["js"][..]),
+      "audio" => (
+         "Choose an audio file",
+         &["ogg", "opus", "mp3", "wav", "flac", "m4a", "aac"][..],
+      ),
+      "image" => (
+         "Choose an image",
+         &["png", "jpg", "jpeg", "gif", "webp"][..],
+      ),
+      _ => ("Choose a file", &[][..]),
+   };
    // SAFETY: on the main thread; every AppKit object is checked for nil.
    unsafe {
       let cls = class(c"NSOpenPanel");
@@ -322,17 +335,18 @@ unsafe fn pick_js_open_panel() -> Option<PathBuf> {
       if panel.is_null() {
          return None;
       }
-      send_id(
-         panel,
-         sel(c"setTitle:"),
-         ns_string("Install Sunbird Plugin (.js)"),
-      );
+      send_id(panel, sel(c"setTitle:"), ns_string(title));
       send_bool(panel, sel(c"setCanChooseFiles:"), true);
       send_bool(panel, sel(c"setCanChooseDirectories:"), false);
       send_bool(panel, sel(c"setAllowsMultipleSelection:"), false);
-      let types = send_id(class(c"NSArray"), sel(c"arrayWithObject:"), ns_string("js"));
-      if !types.is_null() {
-         send_id(panel, sel(c"setAllowedFileTypes:"), types);
+      if !types.is_empty() {
+         let array = send(class(c"NSMutableArray"), sel(c"array"));
+         if !array.is_null() {
+            for ext in types {
+               send_id(array, sel(c"addObject:"), ns_string(ext));
+            }
+            send_id(panel, sel(c"setAllowedFileTypes:"), array);
+         }
       }
       let app = send(class(c"NSApplication"), sel(c"sharedApplication"));
       if !app.is_null() {

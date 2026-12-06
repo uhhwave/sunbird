@@ -1199,18 +1199,29 @@ async fn api(
    path: String,
    body: Option<String>,
 ) -> Result<discord::Response, discord::RequestError> {
+   let (content_type, body) = body.map_or_else(
+      || (None, Vec::new()),
+      |body| (Some("application/json".to_owned()), body.into_bytes()),
+   );
+   api_bytes(plugin, method, path, content_type, body).await
+}
+
+async fn api_bytes(
+   plugin: &Arc<Shared>,
+   method: &'static str,
+   path: String,
+   content_type: Option<String>,
+   body: Vec<u8>,
+) -> Result<discord::Response, discord::RequestError> {
    if !path.starts_with('/') {
       return Err(discord::RequestError::BadPath);
    }
    let sent = off_thread(plugin, move || {
       let platform = crate::platform().ok_or(discord::RequestError::NoSessionYet)?;
-      let headers = body
-         .is_some()
-         .then(|| ("Content-Type".to_owned(), "application/json".to_owned()))
-         .into_iter()
-         .collect();
+      let headers: Vec<(String, String)> = content_type
+         .map_or_else(Vec::new, |value| vec![("Content-Type".to_owned(), value)]);
       platform
-         .discord(method, &path, headers, body.map_or_default(String::into_bytes))
+         .discord(method, &path, headers, body)
          .map_err(|err| {
             match err {
                crate::discord::DiscordError::NoSession => discord::RequestError::NoSessionYet,
@@ -1248,6 +1259,26 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
          discord_write::WriteMethod::Delete => "DELETE",
       };
       api(&owner(accessor), method, request.path, request.body).await
+   }
+
+   async fn send_bytes(
+      accessor: &Accessor<T, Self>,
+      request: discord_write::RawWrite,
+   ) -> Result<discord::Response, discord::RequestError> {
+      let method = match request.method {
+         discord_write::WriteMethod::Post => "POST",
+         discord_write::WriteMethod::Put => "PUT",
+         discord_write::WriteMethod::Patch => "PATCH",
+         discord_write::WriteMethod::Delete => "DELETE",
+      };
+      api_bytes(
+         &owner(accessor),
+         method,
+         request.path,
+         Some(request.content_type),
+         request.body,
+      )
+      .await
    }
 
    async fn command(

@@ -473,6 +473,10 @@ impl Platform for Mobile {
       patches::wasm::choose(title, message, options)
    }
 
+   fn pick_file(&self, _kind: &str) -> Option<(String, Vec<u8>)> {
+      picker::pick_file().ok().flatten()
+   }
+
    fn action_added(&self, action: &WasmAction) {
       patches::wasm::action_added(action);
    }

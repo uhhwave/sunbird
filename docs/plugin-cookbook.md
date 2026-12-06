@@ -352,6 +352,34 @@ Use the `Api` names where the host knows the route, and a `Pattern` path otherwi
 the client's own requests without changing them. Never point a write at a real account while
 testing; use a path that returns 404.
 
+`send_bytes` sends a body that is not JSON, such as a multipart upload, with the `Content-Type` you
+give it. Pair it with `ui::pick_file`, which opens the native picker and returns the chosen file's
+name and bytes, or `None` when the user cancels:
+
+```rust
+use sunbird::plugin::discord_write::{RawWrite, WriteMethod, send_bytes};
+
+async fn upload(channel: u64, boundary: &str, body: Vec<u8>) -> Result<String, String> {
+   let response = send_bytes(RawWrite {
+      method:       WriteMethod::Post,
+      path:         format!("/channels/{channel}/attachments"),
+      content_type: format!("multipart/form-data; boundary={boundary}"),
+      body,
+   })
+   .await
+   .map_err(|err| format!("{err:?}"))?;
+   Ok(response.body)
+}
+
+async fn pick_audio() -> Option<(String, Vec<u8>)> {
+   let file = sunbird::plugin::ui::pick_file("audio".to_owned()).await?;
+   Some((file.name, file.bytes))
+}
+```
+
+`pick_file` accepts `"audio"`, `"image"`, `"js"` or `"any"`; desktop filters the picker by kind,
+and mobile shows its own picker.
+
 ## 9. External HTTP
 
 Needs the `http` grant.

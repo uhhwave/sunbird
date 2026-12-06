@@ -751,6 +751,13 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// Opens the platform's file picker for `kind` ("audio", "image" or
+   /// "any") and returns the chosen file's name and bytes, or `None` when the
+   /// user cancels. Blocks, so call it off Discord's UI threads.
+   fn pick_file(&self, _kind: &str) -> Option<(String, Vec<u8>)> {
+      None
+   }
+
    fn action_added(&self, _action: &WasmAction) {}
 
    fn action_removed(&self, _action: &WasmAction) {}

@@ -161,8 +161,9 @@ trait DesktopHost {
       Err(Error::Unsupported)
    }
 
-   /// Asks for a `.js` file with the native picker.
-   fn pick_js_path() -> Option<PathBuf> {
+   /// Asks for a file of `kind` ("js", "audio", "image" or "any") with the
+   /// native picker.
+   fn pick_path(_kind: &str) -> Option<PathBuf> {
       None
    }
 
@@ -273,14 +274,20 @@ pub fn read() -> Result<String, Error> {
    Os::read()
 }
 
-/// Opens the native OS file picker for choosing a `.js` plugin bundle to
-/// install (`(file_name, bytes)`).
+/// Opens the native OS file picker for `kind` ("js", "audio", "image" or
+/// "any") and returns the chosen file as `(file_name, bytes)`.
 #[must_use]
-pub fn pick_js_file() -> Option<(String, Vec<u8>)> {
-   let path = Os::pick_js_path()?;
+pub fn pick_file(kind: &str) -> Option<(String, Vec<u8>)> {
+   let path = Os::pick_path(kind)?;
    let name = path.file_name()?.to_string_lossy().into_owned();
    let bytes = std::fs::read(&path).ok()?;
    Some((name, bytes))
+}
+
+/// Opens the native OS file picker for a `.js` plugin bundle to install.
+#[must_use]
+pub fn pick_js_file() -> Option<(String, Vec<u8>)> {
+   pick_file("js")
 }
 
 /// Opens `url` in the system's default browser / handler.

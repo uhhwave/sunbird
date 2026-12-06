@@ -827,14 +827,34 @@ fn shell_execute(target: &str) -> Result<(), Error> {
    Ok(())
 }
 
-/// Opens the native Windows file picker filtered to `.js` plugin bundles.
-fn pick_js_path() -> Option<PathBuf> {
+/// Opens the native Windows file picker filtered to `kind`.
+fn pick_path(kind: &str) -> Option<PathBuf> {
+   let (filter, title, def_ext) = match kind {
+      "js" => (
+         "JavaScript Plugins (*.js)\0*.js\0All Files (*.*)\0*.*\0\0",
+         "Install Sunbird Plugin (.js)",
+         "js",
+      ),
+      "audio" => (
+         "Audio Files (*.ogg;*.opus;*.mp3;*.wav;*.flac;*.m4a;*.aac)\0*.ogg;*.opus;*.mp3;*.wav;*.flac;*.m4a;*.aac\0All Files (*.*)\0*.*\0\0",
+         "Choose an audio file",
+         "ogg",
+      ),
+      "image" => (
+         "Images (*.png;*.jpg;*.jpeg;*.gif;*.webp)\0*.png;*.jpg;*.jpeg;*.gif;*.webp\0All Files (*.*)\0*.*\0\0",
+         "Choose an image",
+         "png",
+      ),
+      _ => (
+         "All Files (*.*)\0*.*\0\0",
+         "Choose a file",
+         "",
+      ),
+   };
    let mut file_buf = vec![0u16; 32_768];
-   let filter: Vec<u16> = "JavaScript Plugins (*.js)\0*.js\0All Files (*.*)\0*.*\0\0"
-      .encode_utf16()
-      .collect();
-   let title = wide("Install Sunbird Plugin (.js)");
-   let def_ext = wide("js");
+   let filter: Vec<u16> = filter.encode_utf16().collect();
+   let title = wide(title);
+   let def_ext = wide(def_ext);
    #[expect(
       clippy::cast_possible_truncation,
       reason = "OPENFILENAMEW is 152 bytes"
@@ -1193,8 +1213,8 @@ impl DesktopHost for Host {
       open(target)
    }
 
-   fn pick_js_path() -> Option<PathBuf> {
-      pick_js_path()
+   fn pick_path(kind: &str) -> Option<PathBuf> {
+      pick_path(kind)
    }
 
    fn notify(title: &str, body: &str) {

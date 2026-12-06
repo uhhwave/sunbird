@@ -49,6 +49,12 @@ interface ui {
       height: u32,
    }
 
+   /// A file the user picked, with its name and bytes.
+   record picked-file {
+      name: string,
+      bytes: list<u8>,
+   }
+
    record toggle {
       label: string,
       on: bool,
@@ -241,6 +247,9 @@ interface ui {
 
    /// The channel open on screen, which composer and header buttons act on.
    current-place: func() -> place;
+   /// Opens the platform's file picker for `kind` ("audio", "image" or "any") and returns the
+   /// chosen file, or none when the user cancels. Desktop and mobile.
+   pick-file: async func(kind: string) -> option<picked-file>;
    /// Types `text` at the cursor in the open channel's message box.
    insert-composer: func(text: string) -> result<_, ui-error>;
    /// Sends `press` to `tag` when `shortcut` is pressed while Discord is focused, which Discord then

@@ -160,6 +160,28 @@ impl<T: Send> ui::HostWithStore<T> for HasSelf<Guest> {
          .ok()?;
       rx.await.ok().flatten()
    }
+
+   async fn pick_file(
+      accessor: &Accessor<T, Self>,
+      kind: String,
+   ) -> Option<ui::PickedFile> {
+      // The picker waits on the user, and a blocking hook can't outlast its
+      // deadline waiting on them anyway.
+      let blocking = accessor.with(|mut access| access.get().blocking);
+      if blocking {
+         return None;
+      }
+      let platform = crate::platform()?;
+      let (tx, rx) = oneshot::channel();
+      std::thread::Builder::new()
+         .name("sunbird-wasm-pick-file".to_owned())
+         .spawn(move || {
+            let _ = tx.send(platform.pick_file(&kind));
+         })
+         .ok()?;
+      let (name, bytes) = rx.await.ok()??;
+      Some(ui::PickedFile { name, bytes })
+   }
 }
 
 /// The session and `tag` of action `id`.
