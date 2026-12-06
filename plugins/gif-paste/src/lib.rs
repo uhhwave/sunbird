@@ -39,7 +39,7 @@ struct GifPaste;
    description: "Puts a pasted GIF link back in the message box instead of sending it",
    version: "0.1.0",
    author: "OpenCode, port of Vencord GifPaste",
-   badge: "Ported",
+   badge: "Port",
 )]
 impl Plugin for GifPaste {
    async fn init() -> Result<(), String> {

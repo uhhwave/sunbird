@@ -105,7 +105,7 @@ struct Manifest {
    unlisted:    bool,
    #[serde(skip_serializing_if = "Option::is_none")]
    min_sunbird: Option<String>,
-   /// A short label the settings page draws beside the plugin, like "Ported".
+   /// A short label the settings page draws beside the plugin, like "Port".
    #[serde(skip_serializing_if = "Option::is_none")]
    badge:       Option<String>,
 }

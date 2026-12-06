@@ -177,7 +177,7 @@ struct FriendTags;
    description: "Adds a personal tag after a friend's name in member and DM lists",
    version: "0.1.0",
    author: "OpenCode, port of Equicord FriendTags",
-   badge: "Ported",
+   badge: "Port",
 )]
 impl Plugin for FriendTags {
    async fn init() -> Result<(), String> {

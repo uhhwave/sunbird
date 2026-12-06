@@ -128,7 +128,7 @@ struct SplitLargeMessages;
    description: "Splits a message past Discord's length limit into several, at paragraph or word boundaries",
    version: "0.1.0",
    author: "OpenCode, port of Vencord SplitLargeMessages",
-   badge: "Ported",
+   badge: "Port",
 )]
 impl Plugin for SplitLargeMessages {
    async fn init() -> Result<(), String> {

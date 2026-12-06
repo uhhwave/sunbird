@@ -154,7 +154,7 @@ struct WhoReacted;
    description: "Shows who reacted to a message beside its reaction counts",
    version: "0.1.0",
    author: "OpenCode, port of Vencord WhoReacted",
-   badge: "Ported",
+   badge: "Port",
 )]
 impl Plugin for WhoReacted {
    async fn init() -> Result<(), String> {

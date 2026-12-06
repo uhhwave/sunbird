@@ -204,7 +204,7 @@ struct CustomFolderIcons;
    description: "Sets a picture on a server folder with /foldericons",
    version: "0.1.0",
    author: "OpenCode, port of Equicord CustomFolderIcons",
-   badge: "Ported",
+   badge: "Port",
 )]
 impl Plugin for CustomFolderIcons {
    async fn init() -> Result<(), String> {

@@ -50,14 +50,14 @@ jobs:
         env:
           ESBUILD: esbuild
         run: node web/tools/bundle-plugins.ts
-      - name: Ported plugins stay marked
+      - name: Fork ports stay marked
         run: |
           node -e '
             const index = require("./web/plugins/index.json");
-            const ported = index.filter((plugin) => plugin.badge === "Ported");
-            if (ported.length < 17) {
-              console.error(`expected at least 17 ported plugins, found ${ported.length}`);
+            const ports = index.filter((plugin) => plugin.badge === "Port");
+            if (ports.length < 17) {
+              console.error(`expected at least 17 ported plugins, found ${ports.length}`);
               process.exit(1);
             }
-            console.log(`${ported.length} ported plugins marked`);
+            console.log(`${ports.length} ported plugins marked`);
           '

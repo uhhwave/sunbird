@@ -119,7 +119,7 @@ struct StatusPresets;
    description: "Saves custom statuses and applies them with /statuspreset",
    version: "0.1.0",
    author: "OpenCode, port of Equicord StatusPresets",
-   badge: "Ported",
+   badge: "Port",
 )]
 impl Plugin for StatusPresets {
    async fn init() -> Result<(), String> {

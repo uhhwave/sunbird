@@ -1036,7 +1036,7 @@ struct Questify;
    description: "Lists Discord quests and can enroll, progress and claim them",
    version: "0.3.0",
    author: "OpenCode, port of Equicord Questify",
-   badge: "Ported",
+   badge: "Port",
    warning: "Quest automation sends enrollment, progress, achievement and claim requests as your account. Automated quest completion breaks Discord's terms and can get an account actioned. Automation is off by default.",
 )]
 impl Plugin for Questify {

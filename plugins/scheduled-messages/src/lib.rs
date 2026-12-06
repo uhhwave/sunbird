@@ -155,7 +155,7 @@ struct ScheduledMessages;
    description: "Schedules a message for later with /schedule <when> <text>",
    version: "0.1.0",
    author: "OpenCode, port of Equicord ScheduledMessages",
-   badge: "Ported",
+   badge: "Port",
 )]
 impl Plugin for ScheduledMessages {
    async fn init() -> Result<(), String> {

@@ -90,7 +90,7 @@ struct VoiceDownload;
    description: "Opens a voice message's audio in your browser or copies its link",
    version: "0.1.0",
    author: "OpenCode, port of Vencord VoiceDownload",
-   badge: "Ported",
+   badge: "Port",
    grants: [],
 )]
 impl Plugin for VoiceDownload {

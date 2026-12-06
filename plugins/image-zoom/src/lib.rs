@@ -57,7 +57,7 @@ struct ImageZoom;
    description: "Opens an image from a message in a full-screen viewer",
    version: "0.1.0",
    author: "OpenCode, port of Vencord ImageZoom",
-   badge: "Ported",
+   badge: "Port",
 )]
 impl Plugin for ImageZoom {
    async fn init() -> Result<(), String> {

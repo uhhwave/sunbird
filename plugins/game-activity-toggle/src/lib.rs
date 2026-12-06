@@ -43,7 +43,7 @@ struct GameActivityToggle;
    description: "Adds /gameactivity to toggle showing your current game as your status",
    version: "0.1.0",
    author: "OpenCode, port of Vencord GameActivityToggle",
-   badge: "Ported",
+   badge: "Port",
 )]
 impl Plugin for GameActivityToggle {
    async fn init() -> Result<(), String> {

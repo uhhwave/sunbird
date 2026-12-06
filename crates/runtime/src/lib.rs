@@ -298,7 +298,7 @@ pub struct Header {
    pub min_sunbird: Option<String>,
    /// `// @requires a,b`, plugin names evaluated before this one.
    pub requires: Vec<String>,
-   /// `// @badge Ported`, a short label the settings page draws on the card.
+   /// `// @badge Port`, a short label the settings page draws on the card.
    pub badge: Option<String>,
 }
 

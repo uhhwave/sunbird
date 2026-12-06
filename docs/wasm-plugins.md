@@ -78,7 +78,7 @@ exported, and a handler whose grant is missing fails at compile time.
 Manifest extras are optional: `platform` limits a plugin to `desktop` or `mobile`, `warning`
 shows a note before install, `unlisted` keeps a dev build off the site and out of updates, and
 `badge` draws a short label on the plugin's card in Sunbird's settings page, like
-`badge: "Ported"`.
+`badge: "Port"`.
 
 ## Grants
 

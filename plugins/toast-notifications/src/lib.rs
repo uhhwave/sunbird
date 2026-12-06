@@ -72,7 +72,7 @@ struct ToastNotifications;
    description: "Shows an in-client banner when someone mentions you",
    version: "0.1.0",
    author: "OpenCode, port of Equicord ToastNotifications",
-   badge: "Ported",
+   badge: "Port",
 )]
 impl Plugin for ToastNotifications {
    async fn init() -> Result<(), String> {

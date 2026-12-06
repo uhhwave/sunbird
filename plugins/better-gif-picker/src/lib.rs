@@ -51,7 +51,7 @@ struct BetterGifPicker;
    description: "Adds a provider switcher beside the GIF picker's search bar",
    version: "0.1.0",
    author: "OpenCode, port of Vencord BetterGifPicker",
-   badge: "Ported",
+   badge: "Port",
 )]
 impl Plugin for BetterGifPicker {
    async fn init() -> Result<(), String> {

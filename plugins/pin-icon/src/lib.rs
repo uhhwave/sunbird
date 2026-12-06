@@ -67,7 +67,7 @@ struct PinIcon;
    description: "Shows a pin icon beside messages that are pinned in a channel",
    version: "0.1.0",
    author: "OpenCode, port of Vencord PinIcon",
-   badge: "Ported",
+   badge: "Port",
 )]
 impl Plugin for PinIcon {
    async fn init() -> Result<(), String> {

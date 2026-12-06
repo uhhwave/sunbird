@@ -70,7 +70,7 @@ struct ShowHiddenChannels;
    description: "Lists channels you cannot view, grouped by server",
    version: "0.1.0",
    author: "OpenCode, port of Vencord ShowHiddenChannels",
-   badge: "Ported",
+   badge: "Port",
 )]
 impl Plugin for ShowHiddenChannels {
    async fn init() -> Result<(), String> {

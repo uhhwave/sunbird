@@ -46,7 +46,7 @@ struct FixImageQuality;
    description: "Loads Discord attachment images animated and at their original quality",
    version: "0.1.0",
    author: "OpenCode, port of Vencord FixImagesQuality",
-   badge: "Ported",
+   badge: "Port",
 )]
 impl Plugin for FixImageQuality {
    async fn init() -> Result<(), String> {
