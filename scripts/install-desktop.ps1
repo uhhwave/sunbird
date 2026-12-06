@@ -31,8 +31,8 @@ if (-not (Test-Path $launcher) -or -not (Test-Path $loader)) {
 }
 if (-not $env:LOCALAPPDATA) { throw 'LOCALAPPDATA is unset, so there is nowhere to install Sunbird.' }
 
-$home = Join-Path $env:LOCALAPPDATA 'Sunbird'
-New-Item -ItemType Directory -Force $home | Out-Null
+$installDir = Join-Path $env:LOCALAPPDATA 'Sunbird'
+New-Item -ItemType Directory -Force $installDir | Out-Null
 
 # A running launcher or mapped DLL can be renamed but not overwritten.
 function Install-File([string]$source, [string]$target) {
@@ -50,13 +50,13 @@ function Install-File([string]$source, [string]$target) {
    }
 }
 
-Install-File $launcher (Join-Path $home 'sunbird.exe')
-Install-File $loader (Join-Path $home 'phoenix.dll')
+Install-File $launcher (Join-Path $installDir 'sunbird.exe')
+Install-File $loader (Join-Path $installDir 'phoenix.dll')
 
 $env:TZ = 'UTC0'
 $version = (git -C $RepoRoot log -1 --no-show-signature --format=%cd-%h --date=format-local:%Y.%m.%d.%H%M 2>$null)
 if (-not $version) { $version = '0' }
-Set-Content (Join-Path $home 'version.txt') $version.Trim() -NoNewline
+Set-Content (Join-Path $installDir 'version.txt') $version.Trim() -NoNewline
 
 $confDir = Join-Path $env:LOCALAPPDATA 'DiscordPhoenix\sunbird'
 New-Item -ItemType Directory -Force $confDir | Out-Null
@@ -89,10 +89,10 @@ foreach ($shortcut in @(
 )) {
    if (-not (Test-Path $shortcut)) {
       $link = $shell.CreateShortcut($shortcut)
-      $link.TargetPath = Join-Path $home 'sunbird.exe'
-      $link.WorkingDirectory = $home
+      $link.TargetPath = Join-Path $installDir 'sunbird.exe'
+      $link.WorkingDirectory = $installDir
       $link.Save()
    }
 }
 
-Write-Output "Installed Sunbird $version in $home (auto_update=$updates)."
+Write-Output "Installed Sunbird $version in $installDir (auto_update=$updates)."
