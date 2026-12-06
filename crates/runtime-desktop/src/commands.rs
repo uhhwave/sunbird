@@ -10,6 +10,7 @@ use std::{
       PoisonError,
    },
    time::{
+      Duration,
       SystemTime,
       UNIX_EPOCH,
    },
@@ -371,9 +372,19 @@ pub fn intercept(method: &str, path: &str, body: &[u8]) -> Option<RequestAction>
 }
 
 fn answer(body: &[u8]) {
-   if let Some(payload) = answered(body) {
-      gateway_send::inject("INTERACTION_SUCCESS", &payload);
-   }
+   let Some(payload) = answered(body) else {
+      return;
+   };
+   // Discord records the pending command after the send hook returns, so a
+   // success event injected here can find nothing to clear and the channel
+   // falls back to "The application did not respond". Answer a moment later,
+   // and once more in case the first lands during the placeholder's redraw.
+   std::thread::spawn(move || {
+      for delay in [Duration::from_millis(300), Duration::from_millis(1200)] {
+         std::thread::sleep(delay);
+         gateway_send::inject("INTERACTION_SUCCESS", &payload);
+      }
+   });
 }
 
 /// The `INTERACTION_SUCCESS` payload that clears the message the client drew

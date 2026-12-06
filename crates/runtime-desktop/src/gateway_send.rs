@@ -79,7 +79,7 @@ static POLL_NEXT: [OnceLock<PollNextFn>; 2] = [OnceLock::new(), OnceLock::new()]
 // handshake
 const FRAME_TTL: Duration = Duration::from_secs(10);
 
-static FRAMES: Mutex<VecDeque<(Instant, String)>> = Mutex::new(VecDeque::new());
+static FRAMES: Mutex<VecDeque<(Instant, String, String)>> = Mutex::new(VecDeque::new());
 static WAKER: Mutex<Option<Waker>> = Mutex::new(None);
 
 #[derive(Serialize)]
@@ -214,7 +214,8 @@ pub fn inject(event: &str, data: &impl Serialize) {
    FRAMES
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .push_back((Instant::now(), frame));
+      .push_back((Instant::now(), event.to_owned(), frame));
+   log::info!("gateway receive: queued {event}");
    let waker = WAKER.lock().unwrap_or_else(PoisonError::into_inner).clone();
    if let Some(waker) = waker {
       waker.wake();
@@ -241,12 +242,13 @@ unsafe extern "C" fn poll_next_detour<const STREAM: usize>(
 
       let frame = {
          let mut frames = FRAMES.lock().unwrap_or_else(PoisonError::into_inner);
-         frames.retain(|(at, _)| at.elapsed() < FRAME_TTL);
+         frames.retain(|(at, _, _)| at.elapsed() < FRAME_TTL);
          frames.pop_front()
       };
-      let Some((_, frame)) = frame else {
+      let Some((_, event, frame)) = frame else {
          return false;
       };
+      log::info!("gateway receive: delivered {event}");
       // SAFETY: out is the caller's Poll<Option<WsMessage>> slot, and
       // Ready(Some(Text)) shares WsMessage's layout.
       unsafe { write_host_text(out, frame.as_bytes()) }
