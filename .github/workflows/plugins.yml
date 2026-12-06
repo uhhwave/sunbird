@@ -58,8 +58,8 @@ jobs:
             const index = require("./web/plugins/index.json");
             const ports = index.filter((plugin) => plugin.badge === "Port");
             if (ports.length < 17) {
-              console.error(`expected at least 17 ported plugins, found ${ports.length}`);
+              console.error("expected at least 17 ported plugins, found " + ports.length);
               process.exit(1);
             }
-            console.log(`${ports.length} ported plugins marked`);
+            console.log(ports.length + " ported plugins marked");
           '
