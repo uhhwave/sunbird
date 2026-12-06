@@ -6,7 +6,7 @@ in `docs/upstream.md`; `bun scripts/upstream-diff.ts` shows what changed since.
 
 Legend: **ported** means the behaviour is in this tree and builds. **partial**
 means the useful part works but a host capability is missing. **skipped** means
-it cannot work here, with the reason. Ported plugins carry `badge: "Ported"` in
+it cannot work here, with the reason. Ported plugins carry `badge: "Port"` in
 their manifest, which draws a label on the plugin's card in Sunbird's settings
 page.
 
@@ -44,6 +44,7 @@ page.
 | ToastNotifications | Equicord `toastNotifications` | ported | `plugins/toast-notifications`, wasm, mentions only |
 | CustomFolderIcons | Equicord `customFolderIcons` | ported | `plugins/custom-folder-icons`, wasm |
 | VoiceDownload | Vencord `voiceDownload` | ported | `plugins/voice-download`, wasm, message action that opens an audio attachment in the browser or copies its link |
+| VoiceMessages | Vencord `voiceMessages` | partial | `plugins/voice-message`, wasm, desktop only. Picks an audio file, uploads it, and sends it with the voice-message flag, duration and waveform. Recording needs a microphone and `MediaRecorder`, which wasm plugins do not get; files that are not OggOpus may not play on iOS. |
 
 ## Skipped
 

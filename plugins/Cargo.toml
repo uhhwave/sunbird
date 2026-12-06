@@ -70,6 +70,7 @@ members  = [
   "toast-notifications",
   "custom-folder-icons",
   "questify",
+  "voice-message",
 ]
 resolver = "3"
 
