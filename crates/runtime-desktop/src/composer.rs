@@ -79,9 +79,11 @@ static APPS_HIDERS: Mutex<usize> = Mutex::new(0);
 #[cfg(x86_desktop)]
 static GIF_ICON: OnceLock<usize> = OnceLock::new();
 
-/// Hooks the GIF, sticker, and apps buttons from [`crate::prepare`]. Their
-/// rendered elements go inside a `display: none` holder while a plugin holds
-/// the matching `phoenix.ui.hide` id.
+/// Hooks the GIF, sticker, and apps buttons from [`crate::prepare`]. While a
+/// plugin holds the matching `phoenix.ui.hide` id, the detours forward a
+/// cleared show flag instead, so Discord builds no button at all. Building or
+/// mutating elements in these detours crashes GPUI layout on this build, so
+/// nothing is created or rewritten here.
 pub fn install_icons(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let found = match crate::located::get("composer::composer_icons", || composer_icons(ix)) {
       Ok(found) => found,
@@ -215,13 +217,10 @@ unsafe extern "C" fn sticker_detour(
    let orig = *ORIG_STICKER
       .get()
       .expect("the detour only runs once ORIG_STICKER is set");
+   // The cleared flag makes the wrapper build no button.
+   let a2 = if STICKER_HIDDEN.load(Ordering::Acquire) { 0 } else { a2 };
    // SAFETY: forwards the wrapper's own arguments.
-   let out = unsafe { orig(out, a1, a2, a3) };
-   if STICKER_HIDDEN.load(Ordering::Acquire) {
-      // SAFETY: `out` is the wrapper's return slot.
-      unsafe { hide_in_place(out) };
-   }
-   out
+   unsafe { orig(out, a1, a2, a3) }
 }
 
 unsafe extern "C" fn apps_detour(
@@ -233,13 +232,10 @@ unsafe extern "C" fn apps_detour(
    let orig = *ORIG_APPS
       .get()
       .expect("the detour only runs once ORIG_APPS is set");
+   // The cleared flag makes the wrapper build no button.
+   let a2 = if APPS_HIDDEN.load(Ordering::Acquire) { 0 } else { a2 };
    // SAFETY: forwards the wrapper's own arguments.
-   let out = unsafe { orig(out, a1, a2, a3) };
-   if APPS_HIDDEN.load(Ordering::Acquire) {
-      // SAFETY: `out` is the wrapper's return slot.
-      unsafe { hide_in_place(out) };
-   }
-   out
+   unsafe { orig(out, a1, a2, a3) }
 }
 
 #[cfg(x86_desktop)]
@@ -270,24 +266,14 @@ unsafe extern "C" fn gif_detour(
    let orig = *ORIG_GIF
       .get()
       .expect("the detour only runs once ORIG_GIF is set");
+   // The cleared flag makes the shared builder build no button.
+   let a6 = if GIF_HIDDEN.load(Ordering::Acquire) && GIF_ICON.get() == Some(&a2) {
+      0
+   } else {
+      a6
+   };
    // SAFETY: forwards the builder's own arguments.
-   let out = unsafe { orig(out, a1, a2, a3, a4, a5, a6, a7) };
-   if GIF_HIDDEN.load(Ordering::Acquire) && GIF_ICON.get() == Some(&a2) {
-      // SAFETY: `out` is the builder's return slot.
-      unsafe { hide_in_place(out) };
-   }
-   out
-}
-
-/// Replaces the element in `out` with one inside a `display: none` holder.
-unsafe fn hide_in_place(out: *mut RawAnyElement) {
-   if out.is_null() {
-      return;
-   }
-   // SAFETY: `out` holds the element the render just wrote.
-   let element = unsafe { std::ptr::read(out) };
-   // SAFETY: as above.
-   unsafe { std::ptr::write(out, crate::views::hide(element)) };
+   unsafe { orig(out, a1, a2, a3, a4, a5, a6, a7) }
 }
 
 #[cfg(any(x86_desktop, target_os = "macos"))]
