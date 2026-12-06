@@ -929,7 +929,12 @@ impl Platform for Desktop {
             Hold::QuickReactions(count)
          },
          Tweak::SoundVolume(percent) if percent <= 100 => Hold::SoundVolume(percent),
-         Tweak::CharacterCounter(max, color) if (1..=100_000).contains(&max) => {            Hold::CharacterCounter(max, color)         },         Tweak::QuickReactions(_) | Tweak::SoundVolume(_) | Tweak::CharacterCounter(..) => return Err(UiRefusal::Failed),
+         Tweak::CharacterCounter(max, color) if (1..=100_000).contains(&max) => {
+            Hold::CharacterCounter(max, color)
+         },
+         Tweak::QuickReactions(_) | Tweak::SoundVolume(_) | Tweak::CharacterCounter(..) => {
+            return Err(UiRefusal::Failed)
+         },
          Tweak::NoHaptics | Tweak::WheelLineHeight | Tweak::NoAnimationMessageFade => {
             return Err(UiRefusal::NotOnThisPlatform);
          },

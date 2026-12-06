@@ -217,7 +217,7 @@ pub fn sound_volume(percent: u8) -> String {
 /// counting against `max`, coloured as the limit nears when `color` is set.
 #[must_use]
 pub fn character_counter(max: u32, color: bool) -> String {
-   format!("character-counter-{max}-{}", if color { 1 } else { 0 })
+   format!("character-counter-{max}-{}", u32::from(color))
 }
 
 names! {
