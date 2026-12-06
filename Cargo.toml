@@ -100,7 +100,8 @@ strip         = true
 # `release` stays the shipped profile.
 [profile.release-fast]
 inherits      = "release"
-codegen-units = 16
+codegen-units = 128
+incremental   = true
 lto           = false
 
 [profile.dev-fast]

@@ -232,6 +232,13 @@ if ($Desktop) {
          if (-not (Get-Command gcc.exe -ErrorAction SilentlyContinue) -and (Test-Path "C:\Program Files\Git\mingw64\bin\gcc.exe")) {
             $env:PATH = "$env:PATH;C:\Program Files\Git\mingw64\bin"
          }
+         # The windows-gnu target links through x86_64-w64-mingw32-gcc, which
+         # is not always on PATH (scoop's mingw-winlibs ships it off-PATH).
+         if (-not (Get-Command x86_64-w64-mingw32-gcc.exe -ErrorAction SilentlyContinue)) {
+            $mingwGcc = Get-ChildItem "$env:USERPROFILE\scoop\apps\mingw-winlibs\*\bin\x86_64-w64-mingw32-gcc.exe" -ErrorAction SilentlyContinue |
+               Sort-Object FullName -Descending | Select-Object -First 1
+            if ($mingwGcc) { $env:PATH = "$(Split-Path $mingwGcc.FullName -Parent);$env:PATH" }
+         }
          $env:CARGO_TARGET_DIR = $TargetDir
          Write-Host "Building phoenix-loader and phoenix-inject (windows, profile=$profileName)..."
          $cargoArgs = @("+stable-x86_64-pc-windows-gnu", "build", "-p", "phoenix-loader", "-p", "phoenix-inject")
