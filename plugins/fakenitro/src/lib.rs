@@ -136,7 +136,12 @@ struct Options {
       default = true
    )]
    appearance:           bool,
-   #[setting(key = "emojiSize", title = "Emoji size", default = EmojiSize::Px48)]
+   #[setting(
+      key = "emojiSize",
+      title = "Emoji size",
+      description = "Size custom emojis are sent at",
+      default = EmojiSize::Px48
+   )]
    emoji_size:           EmojiSize,
    #[setting(
       key = "useHyperLinks",
@@ -152,7 +157,12 @@ struct Options {
       default = "{{NAME}}"
    )]
    hyper_link_text:      String,
-   #[setting(key = "stickerSize", title = "Sticker size", default = StickerSize::Px160)]
+   #[setting(
+      key = "stickerSize",
+      title = "Sticker size",
+      description = "Size custom stickers are sent at",
+      default = StickerSize::Px160
+   )]
    sticker_size:         StickerSize,
    #[setting(
       key = "renderFakeEmojis",

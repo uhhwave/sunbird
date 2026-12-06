@@ -19,6 +19,7 @@ use sunbird::plugin::{
       Level,
       write,
    },
+   types::Icon,
    ui::{
       Action,
       Choice as UiChoice,
@@ -64,7 +65,12 @@ struct Options {
       default = "en"
    )]
    target:     String,
-   #[setting(key = "service", title = "Service", default = Service::Google)]
+   #[setting(
+      key = "service",
+      title = "Service",
+      description = "Which translation service to use",
+      default = Service::Google
+   )]
    service:    Service,
    #[setting(
       key = "kagiToken",
@@ -370,7 +376,7 @@ impl Plugin for Translate {
       let action = add_message_action(0, &MessageAction {
          row:         UiChoice {
             label:  "Translate".to_owned(),
-            icon:   None,
+            icon:   Some(Icon::Mana("ChatSpeak".to_owned())),
             danger: false,
          },
          priority:    0,

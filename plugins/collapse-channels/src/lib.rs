@@ -49,7 +49,12 @@ struct Options {
       default = true
    )]
    shortcut: bool,
-   #[setting(key = "remember", title = "Stay collapsed after a restart", default = true)]
+   #[setting(
+      key = "remember",
+      title = "Stay collapsed after a restart",
+      description = "Restore the collapsed channel list on the next launch",
+      default = true
+   )]
    remember: bool,
 }
 

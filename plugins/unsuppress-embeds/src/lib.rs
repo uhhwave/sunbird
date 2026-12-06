@@ -13,6 +13,7 @@ use sunbird::plugin::{
       Message,
       MessageFlags,
    },
+   types::Icon,
    ui::{
       Action,
       Choice,
@@ -90,7 +91,7 @@ impl Plugin for UnsuppressEmbeds {
       let action = add_message_action(0, &MessageAction {
          row:         Choice {
             label:  "Toggle embed suppression".to_owned(),
-            icon:   None,
+            icon:   Some(Icon::Mana("AngleBrackets".to_owned())),
             danger: false,
          },
          priority:    0,

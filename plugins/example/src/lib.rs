@@ -169,7 +169,7 @@ impl Plugin for Example {
          _copy:     add_message_action(Hook::CopyId.into(), &MessageAction {
             row:         Choice {
                label:  "Copy id to chat".to_owned(),
-               icon:   Some(Icon::Mana("Id".to_owned())),
+               icon:   Some(Icon::Mana("TextUser".to_owned())),
                danger: false,
             },
             priority:    0,

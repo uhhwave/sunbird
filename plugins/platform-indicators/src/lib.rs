@@ -53,11 +53,26 @@ struct Options {
       default = true
    )]
    message_headers: bool,
-   #[setting(key = "profileBadges", title = "Profile badges", default = true)]
+   #[setting(
+      key = "profileBadges",
+      title = "Profile badges",
+      description = "Show a platform badge on user profiles",
+      default = true
+   )]
    profile_badges:  bool,
-   #[setting(key = "ignoreBots", title = "Ignore bots", default = true)]
+   #[setting(
+      key = "ignoreBots",
+      title = "Ignore bots",
+      description = "Skip bot accounts",
+      default = true
+   )]
    ignore_bots:     bool,
-   #[setting(key = "showSelf", title = "Show my own", default = true)]
+   #[setting(
+      key = "showSelf",
+      title = "Show my own",
+      description = "Include your own account",
+      default = true
+   )]
    show_self:       bool,
 }
 

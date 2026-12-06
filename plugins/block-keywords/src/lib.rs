@@ -67,12 +67,14 @@ struct Options {
    #[setting(
       key = "caseSensitive",
       title = "Case sensitive",
+      description = "Match the exact capitalization",
       default = false
    )]
    case_sensitive:       bool,
    #[setting(
       key = "checkEmbeds",
       title = "Also check embeds",
+      description = "Hide a message when one of its embeds contains a blocked word",
       default = true
    )]
    check_embeds:         bool,

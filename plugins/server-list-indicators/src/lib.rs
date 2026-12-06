@@ -36,7 +36,12 @@ enum Mode {
 
 #[derive(sunbird_sdk::Settings)]
 struct Options {
-   #[setting(key = "mode", title = "Show in server list", default = Mode::Friends)]
+   #[setting(
+      key = "mode",
+      title = "Show in server list",
+      description = "Show friend or server counts under Home",
+      default = Mode::Friends
+   )]
    mode: Mode,
 }
 

@@ -141,7 +141,7 @@ impl Plugin for ReverseImageSearch {
       let action = MessageAction {
          row: Choice {
             label:  "Reverse image search".to_owned(),
-            icon:   Some(Icon::Mana("MagnifyingGlass".to_owned())),
+            icon:   Some(Icon::Mana("MagnifyingGlassPlus".to_owned())),
             danger: false,
          },
          priority:   0,

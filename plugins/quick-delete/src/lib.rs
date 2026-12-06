@@ -75,7 +75,7 @@ impl Plugin for QuickDelete {
       let action = add_message_action(0, &MessageAction {
          row:         Choice {
             label:  "Quick Delete".to_owned(),
-            icon:   Some(Icon::Mana("Trash".to_owned())),
+            icon:   Some(Icon::Mana("XSmall".to_owned())),
             danger: true,
          },
          priority:    0,

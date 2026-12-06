@@ -53,6 +53,23 @@ members  = [
   "valid-user",
   "view-icons",
   "view-raw",
+  "voice-download",
+  "who-reacted",
+  "gif-paste",
+  "game-activity-toggle",
+  "fix-image-quality",
+  "better-gif-picker",
+  "image-zoom",
+  "preview-message",
+  "show-hidden-channels",
+  "split-large-messages",
+  "pin-icon",
+  "friend-tags",
+  "status-presets",
+  "scheduled-messages",
+  "toast-notifications",
+  "custom-folder-icons",
+  "questify",
 ]
 resolver = "3"
 
