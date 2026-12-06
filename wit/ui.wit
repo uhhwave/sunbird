@@ -271,6 +271,8 @@ interface ui {
    pick-file: async func(kind: string) -> option<picked-file>;
    /// Types `text` at the cursor in the open channel's message box.
    insert-composer: func(text: string) -> result<_, ui-error>;
+   /// The open channel's saved draft text, where the host can read it.
+   composer-text: func() -> option<string>;
    /// Sends `press` to `tag` when `shortcut` is pressed while Discord is focused, which Discord then
    /// never sees. Desktop only.
    add-shortcut: func(tag: u32, shortcut: shortcut) -> result<mounted, ui-error>;

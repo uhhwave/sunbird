@@ -2585,6 +2585,10 @@ impl ui::Host for Guest {
       place_here()
    }
 
+   fn composer_text(&mut self) -> Option<String> {
+      crate::platform().and_then(crate::platform::Platform::composer_text)
+   }
+
    fn insert_composer(&mut self, text: String) -> Result<(), ui::UiError> {
       crate::platform()
          .ok_or(ui::UiError::NotOnThisPlatform)?

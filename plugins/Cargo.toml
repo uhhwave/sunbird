@@ -50,6 +50,7 @@ members  = [
   "valid-user",
   "view-icons",
   "view-raw",
+  "character-counter",
   "custom-idle",
   "voice-download",
   "who-reacted",

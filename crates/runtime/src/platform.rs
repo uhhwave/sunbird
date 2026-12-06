@@ -709,6 +709,11 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// The open channel's saved draft text, where the platform can read it.
+   fn composer_text(&self) -> Option<String> {
+      None
+   }
+
    fn copy(&self, _text: &str) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }

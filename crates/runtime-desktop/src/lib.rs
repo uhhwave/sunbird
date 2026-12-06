@@ -971,6 +971,25 @@ impl Platform for Desktop {
       }
    }
 
+   fn composer_text(&self) -> Option<String> {
+      #[derive(serde::Deserialize)]
+      struct Draft {
+         draft: String,
+      }
+
+      let channel = self.here().channel?;
+      let database = phoenix_runtime::state()
+         .and_then(|state| store::database(&state.files_dir()).ok())?;
+      let rows = store::query(
+         &database,
+         "select v from drafts where k = ?1",
+         &[format!("{channel}:0")],
+      )
+      .ok()?;
+      let raw = rows.first("v")?.text()?;
+      serde_json::from_str::<Draft>(raw).ok().map(|draft| draft.draft)
+   }
+
    fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {
       double_click::set_wasm_active(on);
       Ok(())
