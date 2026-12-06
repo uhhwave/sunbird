@@ -41,6 +41,66 @@ pub struct Entry {
    pub name:        String,
    pub description: String,
    pub plugin:      String,
+   pub options:     Vec<OptionSpec>,
+}
+
+/// One named option a plugin command declared.
+#[derive(Clone)]
+pub struct OptionSpec {
+   pub name:        String,
+   pub description: String,
+   pub kind:        OptionKind,
+   pub required:    bool,
+   pub choices:     Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OptionKind {
+   Text,
+   Integer,
+   Boolean,
+   Number,
+   User,
+   Channel,
+}
+
+impl OptionKind {
+   const fn of(kind: phoenix_runtime::wasm::imports::OptionKind) -> Self {
+      use phoenix_runtime::wasm::imports::OptionKind as Wasm;
+      match kind {
+         Wasm::Text => Self::Text,
+         Wasm::Integer => Self::Integer,
+         Wasm::Boolean => Self::Boolean,
+         Wasm::Number => Self::Number,
+         Wasm::User => Self::User,
+         Wasm::Channel => Self::Channel,
+      }
+   }
+
+   /// Discord's application-command option type.
+   const fn discord(self) -> u8 {
+      match self {
+         Self::Text => 3,
+         Self::Integer => 4,
+         Self::Boolean => 5,
+         Self::User => 6,
+         Self::Channel => 7,
+         Self::Number => 10,
+      }
+   }
+
+   /// The option kind for `phoenix.commands.list()`, so agents can read a
+   /// command's shape without opening the `/` picker.
+   pub const fn name(self) -> &'static str {
+      match self {
+         Self::Text => "text",
+         Self::Integer => "integer",
+         Self::Boolean => "boolean",
+         Self::User => "user",
+         Self::Channel => "channel",
+         Self::Number => "number",
+      }
+   }
 }
 
 static ENTRIES: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
@@ -55,6 +115,27 @@ pub fn entries() -> Vec<Entry> {
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .clone();
+   entries.extend(
+      phoenix_runtime::wasm::imports::command_specs()
+         .into_iter()
+         .map(|spec| Entry {
+            name:        spec.name,
+            description: spec.description,
+            plugin:      spec.plugin,
+            options:     spec
+               .options
+               .into_iter()
+               .map(|option| OptionSpec {
+                  name:        option.name,
+                  description: option.description,
+                  kind:        OptionKind::of(option.kind),
+                  required:    option.required,
+                  choices:     option.choices,
+               })
+               .collect(),
+         }),
+   );
+   entries.sort_by(|left, right| left.name.cmp(&right.name));
    if !entries
       .iter()
       .any(|entry| entry.name == phoenix_runtime::debug::COMMAND)
@@ -63,6 +144,7 @@ pub fn entries() -> Vec<Entry> {
          name:        phoenix_runtime::debug::COMMAND.to_owned(),
          description: phoenix_runtime::debug::DESCRIPTION.to_owned(),
          plugin:      "Sunbird".to_owned(),
+         options:     Vec::new(),
       });
    }
    entries
@@ -112,22 +194,59 @@ struct Command<'a> {
    dm_permission:              bool,
    integration_types:          [u8; 2],
    contexts:                   [u8; 3],
-   options:                    [CommandOption; 1],
+   options:                    Vec<CommandOption<'a>>,
 }
 
-/// The one string a plugin's `execute` takes, as Discord's option.
+/// A plugin command's option, as Discord's application command index takes it.
 #[derive(Serialize)]
-struct CommandOption {
+struct CommandOption<'a> {
    #[serde(rename = "type")]
    kind:        u8,
-   name:        &'static str,
-   description: &'static str,
+   name:        &'a str,
+   description: &'a str,
    required:    bool,
+   #[serde(skip_serializing_if = "Vec::is_empty")]
+   choices:     Vec<CommandChoice<'a>>,
+}
+
+#[derive(Serialize)]
+struct CommandChoice<'a> {
+   name:  &'a str,
+   value: &'a str,
 }
 
 const CHAT_INPUT: u8 = 1;
-const STRING: u8 = 3;
 const ARGS: &str = "args";
+
+fn options_of(entry: &Entry) -> Vec<CommandOption<'_>> {
+   if entry.options.is_empty() {
+      return vec![CommandOption {
+         kind:        3,
+         name:        ARGS,
+         description: "Arguments",
+         required:    false,
+         choices:     Vec::new(),
+      }];
+   }
+   entry
+      .options
+      .iter()
+      .map(|option| CommandOption {
+         kind:        option.kind.discord(),
+         name:        &option.name,
+         description: &option.description,
+         required:    option.required,
+         choices:     option
+            .choices
+            .iter()
+            .map(|choice| CommandChoice {
+               name:  choice,
+               value: choice,
+            })
+            .collect(),
+      })
+      .collect()
+}
 
 fn add_entries(body: Vec<u8>) -> Vec<u8> {
    let Ok(mut index) = serde_json::from_slice::<Index>(&body) else {
@@ -157,12 +276,7 @@ fn add_entries(body: Vec<u8>) -> Vec<u8> {
          dm_permission:              true,
          integration_types:          [0, 1],
          contexts:                   [0, 1, 2],
-         options:                    [CommandOption {
-            kind:        STRING,
-            name:        ARGS,
-            description: "Arguments",
-            required:    false,
-         }],
+         options:                    options_of(entry),
       }
    });
    let added = commands
@@ -194,7 +308,7 @@ struct InteractionData {
 #[derive(Deserialize)]
 struct InteractionOption {
    name:  String,
-   value: String,
+   value: serde_json::Value,
 }
 
 /// What Discord would hear from an app that answered at once, so the client
@@ -218,14 +332,28 @@ pub fn intercept(method: &str, path: &str, body: &[u8]) -> Option<RequestAction>
    if let Some(nonce) = &interaction.nonce {
       answer(nonce);
    }
-   let args = interaction
-      .data
-      .options
-      .into_iter()
-      .find(|option| option.name == ARGS)
-      .map_or_default(|option| option.value);
    let name = interaction.data.name;
+   // A wasm command that declared options gets them as one JSON object, so a
+   // plugin reads `{"action":"save","name":"work"}` rather than parsing words.
+   let args = if phoenix_runtime::wasm::imports::command_has_options(&name) {
+      let mut values = serde_json::Map::new();
+      for option in interaction.data.options {
+         values.insert(option.name, option.value);
+      }
+      serde_json::Value::Object(values).to_string()
+   } else {
+      interaction
+         .data
+         .options
+         .into_iter()
+         .find(|option| option.name == ARGS)
+         .and_then(|option| option.value.as_str().map(str::to_owned))
+         .unwrap_or_default()
+   };
    let channel = interaction.channel_id;
+   if phoenix_runtime::wasm::imports::run_command(&name, &args, Some(&channel)) {
+      return Some(RequestAction::Drop);
+   }
    std::thread::spawn(move || js::commands::run_and_send(&name, &args, &channel));
    Some(RequestAction::Drop)
 }

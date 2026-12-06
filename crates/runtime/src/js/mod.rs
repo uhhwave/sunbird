@@ -297,6 +297,8 @@ pub struct Registry<'js> {
    /// The plugin, resolve and reject of each promise a worker thread will
    /// settle, by id.
    pending:            RefCell<HashMap<u64, (String, Function<'js>, Function<'js>)>>,
+   /// Cancellable callbacks started by `setTimeout` and `setInterval`.
+   timers:             RefCell<HashMap<u64, background::Timer<'js>>>,
    /// `phoenix.discord.onRequest` interceptors, by id.
    request_hooks:      RefCell<HashMap<u64, (String, Function<'js>)>>,
    /// `phoenix.discord.onResponse` interceptors, by id.
@@ -562,10 +564,21 @@ impl Engine {
          }
          registry.defined.borrow_mut().remove(name);
          registry.granted.borrow_mut().remove(name);
+         crate::services::forget(name);
          registry
             .pending
             .borrow_mut()
             .retain(|_, (plugin, ..)| plugin != name);
+         let timers = registry
+            .timers
+            .borrow()
+            .iter()
+            .filter(|(_, timer)| timer.owner == name)
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+         for id in timers {
+            background::cancel(&ctx, id);
+         }
          registry
             .request_hooks
             .borrow_mut()
@@ -916,6 +929,7 @@ fn registry<'js>(
       chosen: RefCell::default(),
       unloads: RefCell::default(),
       pending: RefCell::default(),
+      timers:  RefCell::default(),
       request_hooks: RefCell::default(),
       response_hooks: RefCell::default(),
       gateway_send_hooks: RefCell::default(),
@@ -943,6 +957,10 @@ fn camel_case(name: &str) -> String {
 
 /// The `phoenix` object one plugin receives, holding only what `permissions`
 /// grants.
+#[expect(
+   clippy::too_many_lines,
+   reason = "one function builds one frozen plugin API object"
+)]
 fn api<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
@@ -966,6 +984,51 @@ fn api<'js>(
       api.set("messages", messages)?;
    }
    api.set("platform", PLATFORM)?;
+   api.set("plugin", plugin)?;
+   let service_owner = plugin.to_owned();
+   api.set(
+      "provide",
+      Function::new(
+         ctx.clone(),
+         move |ctx: Ctx<'js>, name: String, value: Value<'js>| -> rquickjs::Result<()> {
+            let json = ctx
+               .json_stringify(value)?
+               .ok_or_else(|| Exception::throw_type(&ctx, "a service must serialize to JSON"))?;
+            crate::services::provide(&service_owner, &name, json.to_string()?)
+               .map_err(|err| Exception::throw_message(&ctx, &err))
+         },
+      )?,
+   )?;
+   api.set(
+      "require",
+      Function::new(ctx.clone(), |ctx: Ctx<'js>, name: String| {
+         let Some((_, json)) = crate::services::require(&name) else {
+            return Ok(Value::new_null(ctx.clone()));
+         };
+         ctx.json_parse(json)
+      })?,
+   )?;
+   api.set(
+      "services",
+      Function::new(ctx.clone(), |ctx: Ctx<'js>| -> rquickjs::Result<Value<'js>> {
+         let array = rquickjs::Array::new(ctx.clone())?;
+         for (index, (name, _)) in crate::services::list().into_iter().enumerate() {
+            array.set(index, name)?;
+         }
+         Ok(array.into_value())
+      })?,
+   )?;
+   let declared = Arc::clone(permissions);
+   api.set(
+      "permissions",
+      Function::new(ctx.clone(), move || -> Vec<String> {
+         declared
+            .declared()
+            .into_iter()
+            .map(|permission| permission.name().to_owned())
+            .collect()
+      })?,
+   )?;
    api.set("log", log_object(ctx, plugin)?)?;
    api.set("storage", storage(ctx, plugin)?)?;
    api.set("settings", settings_object(ctx, plugin)?)?;
@@ -1016,6 +1079,41 @@ fn api<'js>(
          let ms = if ms.is_finite() { ms.clamp(0.0, MAX_MS) } else { 0.0 };
          crate::js::background::after(&ctx, &owner, Duration::from_secs_f64(ms / 1000.0))
       })?,
+   )?;
+   let delay = |ms: f64| {
+      /// An hour, past which a plugin is waiting on something else.
+      const MAX_MS: f64 = 3_600_000.0;
+      let ms = if ms.is_finite() { ms.clamp(0.0, MAX_MS) } else { 0.0 };
+      Duration::from_secs_f64(ms / 1000.0)
+   };
+   let owner = plugin.to_owned();
+   api.set(
+      "setTimeout",
+      Function::new(
+         ctx.clone(),
+         move |ctx: Ctx<'js>, callback: Function<'js>, ms: f64, args: Rest<Value<'js>>| {
+            background::schedule(&ctx, &owner, callback, args.0, delay(ms), None)
+         },
+      )?,
+   )?;
+   api.set(
+      "clearTimeout",
+      Function::new(ctx.clone(), |ctx: Ctx<'_>, id: u64| background::cancel(&ctx, id))?,
+   )?;
+   let owner = plugin.to_owned();
+   api.set(
+      "setInterval",
+      Function::new(
+         ctx.clone(),
+         move |ctx: Ctx<'js>, callback: Function<'js>, ms: f64, args: Rest<Value<'js>>| {
+            let every = delay(ms);
+            background::schedule(&ctx, &owner, callback, args.0, every, Some(every))
+         },
+      )?,
+   )?;
+   api.set(
+      "clearInterval",
+      Function::new(ctx.clone(), |ctx: Ctx<'_>, id: u64| background::cancel(&ctx, id))?,
    )?;
    Ok(api)
 }
@@ -1081,8 +1179,42 @@ fn installed(dir: &std::path::Path) -> Result<Vec<(String, String)>, Error> {
    Ok(found)
 }
 
-/// Evaluates `bundled` plus every `*.js` file in the plugins directory, in name
-/// order, skipping the ones the user turned off.
+/// Evaluates plugins whose declared dependencies are already up first. Missing
+/// or disabled dependencies are satisfied, so a plugin never blocks on a name
+/// that is not loaded in this session. A cycle falls back to name order.
+fn dependency_order(plugins: &BTreeMap<String, Loaded>, enabled: &[String]) -> Vec<String> {
+   let mut pending = enabled.to_vec();
+   let mut ordered = Vec::with_capacity(pending.len());
+   let mut done: HashSet<String> = HashSet::new();
+   while !pending.is_empty() {
+      let mut index = 0;
+      let mut progressed = false;
+      while index < pending.len() {
+         let name = &pending[index];
+         let requires = &plugins
+            .get(name)
+            .map_or_else(Vec::new, |loaded| Header::from(loaded.source.as_str()).requires);
+         if requires
+            .iter()
+            .all(|dep| !enabled.contains(dep) || done.contains(dep))
+         {
+            let name = pending.remove(index);
+            done.insert(name.clone());
+            ordered.push(name);
+            progressed = true;
+         } else {
+            index += 1;
+         }
+      }
+      if !progressed {
+         ordered.append(&mut pending);
+      }
+   }
+   ordered
+}
+
+/// Evaluates `bundled` plus every `*.js` file in the plugins directory, in
+/// dependency order, skipping the ones the user turned off.
 #[expect(
    clippy::significant_drop_tightening,
    reason = "plugins load under one engine lock so no gateway event sees a half-loaded set"
@@ -1153,6 +1285,7 @@ pub fn load_plugins(
       .filter(|(_, loaded)| loaded.state.is_on())
       .map(|(name, _)| name.clone())
       .collect::<Vec<String>>();
+   let enabled = dependency_order(&engine.plugins, &enabled);
    for name in &enabled {
       engine.eval(name);
    }

@@ -1,0 +1,20 @@
+package sunbird:plugin@0.1.0;
+
+/// Values plugins share with each other, as JSON text. Both engines use this
+/// interface, so a service crosses the JavaScript/WASM boundary.
+interface services {
+   enum service-error {
+      /// Another plugin already published that name.
+      taken,
+   }
+
+   /// Publishes a service owned by this plugin. Re-publishing your own name
+   /// replaces its value; a different plugin's name is refused.
+   provide: func(name: string, json: string) -> result<_, service-error>;
+
+   /// The JSON of a published service, or none.
+   require: func(name: string) -> option<string>;
+
+   /// Names of all published services.
+   names: func() -> list<string>;
+}

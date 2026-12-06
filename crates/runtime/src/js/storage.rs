@@ -109,6 +109,7 @@ fn persist<'js>(ctx: &Ctx<'js>, store: &Object<'js>, path: &Path) -> rquickjs::R
 pub fn stores_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>> {
    let stores = Object::new(ctx.clone())?;
    let owner = plugin.to_owned();
+   let sql_owner = owner.clone();
    stores.set(
       "sql",
       Function::new(
@@ -126,7 +127,7 @@ pub fn stores_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Obje
                })
                .collect::<rquickjs::Result<Vec<String>>>()?;
             let files = state().files_dir();
-            in_background(&ctx, &owner, move || {
+            in_background(&ctx, &sql_owner, move || {
                Settlement::Rows(
                   store::database(&files).and_then(|db| store::query(&db, &sql, &args)),
                )
@@ -134,5 +135,39 @@ pub fn stores_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Obje
          },
       )?,
    )?;
+   for name in ["message", "guild", "user"] {
+      let owner = owner.clone();
+      let kind = name.to_owned();
+      stores.set(
+         name,
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>, id: u64| {
+            let files = state().files_dir();
+            let kind = kind.clone();
+            in_background(&ctx, &owner, move || {
+               let entity = match kind.as_str() {
+                  "message" => store::Entity::Message(id),
+                  "guild" => store::Entity::Guild(id),
+                  _ => store::Entity::User(id),
+               };
+               Settlement::Json(store::entity(&files, entity))
+            })
+         })?,
+      )?;
+   }
+   for (name, member) in [("channel", false), ("member", true)] {
+      let owner = owner.clone();
+      stores.set(
+         name,
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>, guild: u64, id: u64| {
+            let files = state().files_dir();
+            let entity = if member {
+               store::Entity::Member { guild, user: id }
+            } else {
+               store::Entity::Channel { guild, channel: id }
+            };
+            in_background(&ctx, &owner, move || Settlement::Json(store::entity(&files, entity)))
+         })?,
+      )?;
+   }
    Ok(stores)
 }

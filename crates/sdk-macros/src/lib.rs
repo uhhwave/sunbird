@@ -105,6 +105,9 @@ struct Manifest {
    unlisted:    bool,
    #[serde(skip_serializing_if = "Option::is_none")]
    min_sunbird: Option<String>,
+   /// A short label the settings page draws beside the plugin, like "Ported".
+   #[serde(skip_serializing_if = "Option::is_none")]
+   badge:       Option<String>,
 }
 
 struct Plugin {
@@ -152,13 +155,14 @@ impl Parse for Plugin {
             "warning" => manifest.warning = Some(input.parse::<LitStr>()?.value()),
             "enabled" => manifest.enabled = Some(input.parse::<LitBool>()?.value),
             "unlisted" => manifest.unlisted = input.parse::<LitBool>()?.value,
+            "badge" => manifest.badge = Some(input.parse::<LitStr>()?.value()),
             "tags" => tags = Some(input.parse::<syn::Path>()?),
             "settings" => settings = Some(input.parse::<Ident>()?),
             _ => {
                return Err(syn::Error::new(
                   key.span(),
                   "expected tags, settings, grants, description, version, author, enabled, \
-                   platform, warning, unlisted or min_sunbird",
+                   platform, warning, unlisted, badge or min_sunbird",
                ));
             },
          }

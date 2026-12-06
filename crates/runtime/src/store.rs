@@ -186,6 +186,35 @@ pub fn current_user(files: &Path) -> Option<u64> {
    Some(id)
 }
 
+/// One cached entity, addressed the way Phoenix keys its tables.
+#[derive(Clone, Copy)]
+pub enum Entity {
+   Message(u64),
+   Guild(u64),
+   User(u64),
+   Channel { guild: u64, channel: u64 },
+   Member { guild: u64, user: u64 },
+}
+
+/// Reads one cached object as JSON, without plugins having to rediscover the
+/// key padding or `json_extract` paths.
+pub fn entity(files: &Path, item: Entity) -> Result<Option<String>, StoreError> {
+   let (table, key) = match item {
+      Entity::Message(id) => ("messages", format!("{id:020}")),
+      Entity::Guild(id) => ("guilds", format!("{id:020}")),
+      Entity::User(id) => ("users", format!("{id:020}")),
+      Entity::Channel { guild, channel } => ("channel_stubs", format!("{guild:020}:{channel:020}")),
+      Entity::Member { guild, user } => ("members", format!("{guild:020}:{user:020}")),
+   };
+   let database = database(files)?;
+   let rows = query(
+      &database,
+      &format!("SELECT CAST(v AS TEXT) AS v FROM {table} WHERE k = ?"),
+      &[key],
+   )?;
+   Ok(rows.first("v").and_then(Cell::text).map(str::to_owned))
+}
+
 /// Runs `sql` with `args` bound to its `?`s.
 pub fn query(database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
    crate::platform()

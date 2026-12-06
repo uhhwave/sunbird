@@ -7,9 +7,13 @@
 
 use std::{
    cell::RefCell,
+   collections::HashMap,
    rc::Rc,
    sync::{
       Arc,
+      LazyLock,
+      Mutex,
+      PoisonError,
       atomic::{
          AtomicU64,
          Ordering,
@@ -37,7 +41,10 @@ use phoenix_runtime::{
       Cell,
    },
 };
-use phoenix_runtime::ShortcutSpec as Shortcut;
+use phoenix_runtime::{
+   IconSpec,
+   ShortcutSpec as Shortcut,
+};
 use rquickjs::{
    Array,
    CatchResultExt,
@@ -66,7 +73,9 @@ use crate::{
    counts::Count,
    double_click,
    emoji,
+   folder_icons,
    forward,
+   gif_picker,
    holds::{
       self,
       Hold,
@@ -749,27 +758,71 @@ fn build_message_context<'js>(
    Ok(arg)
 }
 
-/// Evaluates an `addMessageAction`'s synchronous `visible(ctx)` predicate.
+/// Last known answers of asynchronous `addMessageAction.visible` predicates.
+static ACTION_VISIBLE: LazyLock<Mutex<HashMap<u64, bool>>> =
+   LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Evaluates an `addMessageAction`'s `visible(ctx)` predicate. A Promise cannot
+/// answer the menu that is being built, so its last answer is used and a redraw
+/// is requested when it settles.
 pub fn check_action_visible(
    engine: &Engine,
    action_id: u64,
    message_id: u64,
    channel_id: u64,
 ) -> bool {
+   let cached = ACTION_VISIBLE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .get(&action_id)
+      .copied()
+      .unwrap_or(true);
    engine.with(|ctx| {
       let Some((plugin, visible)) = ctx.userdata::<Desktop<'_>>().and_then(|registry| {
          let list = registry.actions.borrow();
          let entry = list.iter().find(|e| e.id == action_id)?;
          Some((entry.plugin.clone(), entry.visible.clone()?))
       }) else {
-         return true;
+         return cached;
       };
       let Ok(arg) = build_message_context(&ctx, message_id, channel_id, true) else {
-         return true;
+         return cached;
       };
-      match visible.call::<_, Value<'_>>((arg,)).catch(&ctx) {
-         Ok(val) if val.is_promise() => true,
-         Ok(val) => val.as_bool().unwrap_or(true),
+      let result = visible.call::<_, Value<'_>>((arg,)).catch(&ctx);
+      match result {
+         Ok(val) if val.is_promise() => {
+            let Some(promise) = val.as_promise() else {
+               return cached;
+            };
+            let ok = Function::new(ctx.clone(), move |value: Value<'_>| {
+               let on = value.as_bool().unwrap_or(true);
+               ACTION_VISIBLE
+                  .lock()
+                  .unwrap_or_else(PoisonError::into_inner)
+                  .insert(action_id, on);
+               crate::accessories::invalidate_discord_windows();
+            });
+            let err_plugin = plugin.clone();
+            let err = Function::new(ctx.clone(), move |reason: Value<'_>| {
+               log::error!("[{err_plugin}] addMessageAction visible: {reason:?}");
+            });
+            let attach = (|| -> rquickjs::Result<()> {
+               let then = promise.then()?;
+               then.call::<_, ()>((This(promise.clone()), ok?, err?))
+            })();
+            if let Err(err) = attach.catch(&ctx) {
+               log::error!("[{plugin}] addMessageAction visible promise: {err}");
+            }
+            cached
+         },
+         Ok(val) => {
+            let on = val.as_bool().unwrap_or(true);
+            ACTION_VISIBLE
+               .lock()
+               .unwrap_or_else(PoisonError::into_inner)
+               .insert(action_id, on);
+            on
+         },
          Err(err) => {
             log::error!("[{plugin}] addMessageAction visible: {err}");
             false
@@ -1452,6 +1505,125 @@ fn add_header_button<'js>(
       )?,
    )?;
    Ok(remove)
+}
+
+/// A JS icon string as the host names it.
+fn plugin_icon(icon: String) -> Option<IconSpec> {
+   if icon.contains("<svg") {
+      return Some(IconSpec::Svg(icon));
+   }
+   let name = icon
+      .strip_prefix("res://ic_mana_")
+      .or_else(|| icon.strip_prefix("ic_mana_"))?;
+   Some(IconSpec::Mana(name.to_owned()))
+}
+
+/// `phoenix.ui.addGifPickerButton`: a plugin button beside the picker's search
+/// bar. Presses use the composer-button registry, whose ids the picker draws.
+fn add_gif_picker_button<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<Function<'js>> {
+   static NEXT_BUTTON: AtomicU64 = AtomicU64::new(1);
+
+   let label = options.get::<_, String>("label")?;
+   let tint = options.get::<_, Option<u32>>("tint")?;
+   let icon = options.get::<_, Option<String>>("icon")?.and_then(plugin_icon);
+   let on_press = options.get::<_, Function<'js>>("onPress")?;
+   if !gif_picker::buttons_ready() || granted(ctx, plugin).is_none() {
+      return noop_handle(ctx);
+   }
+   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+      return noop_handle(ctx);
+   };
+   let id = NEXT_BUTTON.fetch_add(1, Ordering::Relaxed);
+   registry
+      .composer_buttons
+      .borrow_mut()
+      .push((id, plugin.to_owned(), on_press));
+   drop(registry);
+   let state = Rc::new(RefCell::new((
+      label.clone(),
+      tint,
+      icon.as_ref().and_then(icons::path),
+   )));
+   let button = composer::buttons::Button {
+      id,
+      label,
+      tint,
+      icon: state.borrow().2,
+   };
+   gif_picker::set_button(button, Vec::new());
+
+   let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+         return;
+      };
+      registry
+         .composer_buttons
+         .borrow_mut()
+         .retain(|(held, ..)| *held != id);
+      gif_picker::remove(id);
+   })?;
+   remove.set(
+      "update",
+      Function::new(
+         ctx.clone(),
+         move |ctx: Ctx<'js>, patch: Object<'js>| -> rquickjs::Result<()> {
+            let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+               return Ok(());
+            };
+            let live = registry
+               .composer_buttons
+               .borrow()
+               .iter()
+               .any(|(held, ..)| *held == id);
+            drop(registry);
+            if !live {
+               return Ok(());
+            }
+            let label = patch.get::<_, Option<String>>("label")?;
+            let tint = patch.get::<_, Option<u32>>("tint")?;
+            let icon = patch.get::<_, Option<String>>("icon")?;
+            let button = {
+               let mut state = state.borrow_mut();
+               if let Some(label) = label {
+                  state.0 = label;
+               }
+               if let Some(tint) = tint {
+                  state.1 = Some(tint);
+               }
+               if let Some(icon) = icon.and_then(plugin_icon) {
+                  state.2 = icons::path(&icon);
+               }
+               composer::buttons::Button {
+                  id,
+                  label: state.0.clone(),
+                  tint: state.1,
+                  icon: state.2,
+               }
+            };
+            gif_picker::set_button(button, Vec::new());
+            Ok(())
+         },
+      )?,
+   )?;
+   Ok(remove)
+}
+
+/// Takes or releases one of the native switches a plugin can hold.
+fn toggle_hold(owner: &str, hold: holds::Hold, on: bool, slot: &Rc<RefCell<Option<u64>>>) {
+   let id = if on {
+      holds::take(owner, hold)
+   } else {
+      let id = slot.borrow_mut().take();
+      if let Some(id) = id {
+         holds::release(id);
+      }
+      None
+   };
+   *slot.borrow_mut() = id;
 }
 
 /// Runs the `onPress` of header button `id`.
@@ -2274,6 +2446,7 @@ pub fn desktop_patch_api<'js>(
    reason = "one binding per `phoenix.ui` function"
 )]
 pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>> {
+   static NEXT_FOLDER: AtomicU64 = AtomicU64::new(1);
    let ui = Object::new(ctx.clone())?;
    let toast_owner = plugin.to_owned();
    ui.set(
@@ -2288,6 +2461,36 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          phoenix_ui_desktop::copy(&text)
             .map_err(|err| Exception::throw_message(&ctx, &err.to_string()))
       })?,
+   )?;
+   let clipboard_owner = plugin.to_owned();
+   ui.set(
+      "readClipboard",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+         in_background(&ctx, &clipboard_owner, || {
+            Settlement::Clipboard(phoenix_ui_desktop::read().map_err(|err| err.to_string()))
+         })
+      })?,
+   )?;
+   let folder_owner = plugin.to_owned();
+   ui.set(
+      "setFolderIcon",
+      Function::new(
+         ctx.clone(),
+         move |ctx: Ctx<'js>, folder: u64, url: String| -> rquickjs::Result<Function<'js>> {
+            if !phoenix_runtime::js::image_allowed(&ctx, &folder_owner, &url) {
+               return Err(Exception::throw_message(
+                  &ctx,
+                  "folder icon: add http to this plugin's permissions",
+               ));
+            }
+            let id = NEXT_FOLDER.fetch_add(1, Ordering::Relaxed);
+            if folder_icons::set(id, folder, &url) {
+               Function::new(ctx.clone(), move || folder_icons::remove(id))
+            } else {
+               noop_handle(&ctx)
+            }
+         },
+      )?,
    )?;
    let link_owner = plugin.to_owned();
    ui.set(
@@ -2467,6 +2670,43 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       "addHeaderButton",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
          add_header_button(&ctx, &header_owner, &options)
+      })?,
+   )?;
+   let gif_owner = plugin.to_owned();
+   ui.set(
+      "addGifPickerButton",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+         add_gif_picker_button(&ctx, &gif_owner, &options)
+      })?,
+   )?;
+   let reactions_owner = plugin.to_owned();
+   let held_reactions = Rc::new(RefCell::new(None));
+   ui.set(
+      "setQuickReactions",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, count: f64| {
+         #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 1..=20 first"
+         )]
+         let count = count.round().clamp(1.0, 20.0) as u8;
+         let owner = Rc::clone(&held_reactions);
+         toggle_hold(&reactions_owner, holds::Hold::QuickReactions(count), true, &owner);
+         let remover_held = Rc::clone(&held_reactions);
+         Function::new(ctx.clone(), move || {
+            if let Some(id) = remover_held.borrow_mut().take() {
+               holds::release(id);
+            }
+         })
+      })?,
+   )?;
+   let favorite_owner = plugin.to_owned();
+   let held_favorite = Rc::new(RefCell::new(None));
+   ui.set(
+      "setFavoriteMedia",
+      Function::new(ctx.clone(), move |_ctx: Ctx<'js>, on: bool| {
+         let owner = Rc::clone(&held_favorite);
+         toggle_hold(&favorite_owner, holds::Hold::FavoriteMedia, on, &owner);
       })?,
    )?;
    let composer_owner = plugin.to_owned();

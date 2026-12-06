@@ -24,13 +24,14 @@ interface Listed {
   name: string;
   description: string;
   warning?: string;
+  badge?: string;
   platform?: Phoenix.Manifest['platform'];
   format?: 'wasm';
 }
 // One line per plugin from crates/plugin-pack.
 interface Packed {
   name: string;
-  manifest: { description: string; warning?: string; unlisted?: boolean; platform?: Phoenix.Manifest['platform'] };
+  manifest: { description: string; warning?: string; badge?: string; unlisted?: boolean; platform?: Phoenix.Manifest['platform'] };
 }
 
 // The `// @` lines crates/runtime reads in Header and permissions.rs.
@@ -46,6 +47,7 @@ const banner = (manifest: Phoenix.Manifest): string => {
     manifest.unlisted && '// @unlisted',
     manifest.minSunbird && `// @min-sunbird ${manifest.minSunbird}`,
     permissions.length > 0 && `// @permissions ${permissions.join(' ')}`,
+   manifest.requires?.length && `// @requires ${manifest.requires.join(',')}`,
   ].filter((line): line is string => typeof line === 'string').join('\n');
 };
 
@@ -88,6 +90,7 @@ if (crates.length > 0) {
       description: manifest.description,
       platform: manifest.platform,
       ...(manifest.warning ? { warning: manifest.warning } : {}),
+      ...(manifest.badge ? { badge: manifest.badge } : {}),
       format: 'wasm',
     });
   }

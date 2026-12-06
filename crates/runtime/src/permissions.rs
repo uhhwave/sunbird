@@ -58,6 +58,20 @@ pub enum Permission {
 }
 
 impl Permission {
+   /// The name a manifest grant expands to, for runtime introspection.
+   #[must_use]
+   pub const fn name(self) -> &'static str {
+      match self {
+         Self::Gateway => "gateway",
+         Self::Rewrite => "rewrite",
+         Self::DiscordRead => "discord-read",
+         Self::DiscordWrite => "discord-write",
+         Self::Http => "http",
+         Self::Messages => "messages",
+         Self::Hooks => "hooks",
+      }
+   }
+
    #[must_use]
    pub const fn label(self) -> &'static str {
       match self {

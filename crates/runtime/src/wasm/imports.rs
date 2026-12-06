@@ -79,6 +79,7 @@ use crate::{
       actions,
       bindings::{
          exports::sunbird::plugin::{
+            commands_handler::Outcome as CommandOutcome,
             messages_handler::Verdict as SendVerdict,
             rewrite_handler::Verdict,
             ui_handler::Event as UiEvent,
@@ -93,6 +94,7 @@ use crate::{
             log as guest_log,
             messages,
             rewrite,
+            services,
             settings,
             storage,
             stores,
@@ -447,10 +449,29 @@ pub fn setting_of(spec: &settings::Spec, chosen: Option<&Chosen>) -> Setting {
    }
 }
 
+impl services::Host for Guest {
+   fn provide(&mut self, name: String, json: String) -> Result<(), services::ServiceError> {
+      crate::services::provide(&self.plugin.name, &name, json)
+         .map_err(|_| services::ServiceError::Taken)
+   }
+
+   fn require(&mut self, name: String) -> Option<String> {
+      crate::services::require(&name).map(|(_, json)| json)
+   }
+
+   fn names(&mut self) -> Vec<String> {
+      crate::services::list()
+         .into_iter()
+         .map(|(name, _)| name)
+         .collect()
+   }
+}
+
 impl settings::Host for Guest {
    fn define(&mut self, specs: Vec<settings::Spec>) {
       *lock(&self.plugin.specs) = specs;
       self.sync_holds();
+      super::redact_secrets();
       crate::refresh_settings();
    }
 
@@ -1616,24 +1637,213 @@ impl<T: Send> http::HostWithStore<T> for HasSelf<Guest> {
    }
 }
 
-pub struct Command;
+/// A command a wasm plugin registered, still in effect. Dropping the handle
+/// removes it, unless a restart registered the same name again.
+pub struct Command {
+   key:     String,
+   session: Weak<Session>,
+}
+
+struct WasmCommand {
+   plugin:      String,
+   description: String,
+   tag:         u32,
+   session:     Weak<Session>,
+   options:     Vec<CommandOptionSpec>,
+}
+
+/// The option kinds a plugin can declare, re-exported for the desktop index.
+pub type OptionKind = commands::OptionKind;
+
+/// One named option a wasm command declared.
+#[derive(Clone, Debug)]
+pub struct CommandOptionSpec {
+   pub name:        String,
+   pub description: String,
+   pub kind:        OptionKind,
+   pub required:    bool,
+   pub choices:     Vec<String>,
+}
+
+/// A wasm command as the desktop command index needs it.
+#[derive(Clone, Debug)]
+pub struct CommandSpec {
+   pub name:        String,
+   pub description: String,
+   pub plugin:      String,
+   pub options:     Vec<CommandOptionSpec>,
+}
+
+/// Every wasm plugin command, by lowercase name.
+static COMMANDS: Mutex<BTreeMap<String, WasmCommand>> = Mutex::new(BTreeMap::new());
 
 impl commands::Host for Guest {
    fn register(
       &mut self,
-      _tag: u32,
-      _name: String,
-      _description: String,
+      tag: u32,
+      name: String,
+      description: String,
       _icon: Option<Icon>,
    ) -> Result<Resource<Command>, commands::CommandError> {
-      Err(commands::CommandError::NotOnThisPlatform)
+      self.insert_command(tag, &name, description, Vec::new())
+   }
+
+   fn register_with_options(
+      &mut self,
+      tag: u32,
+      name: String,
+      description: String,
+      options: Vec<commands::CommandOption>,
+      _icon: Option<Icon>,
+   ) -> Result<Resource<Command>, commands::CommandError> {
+      let options = options
+         .into_iter()
+         .map(|option| CommandOptionSpec {
+            name:        option.name,
+            description: option.description,
+            kind:        option.kind,
+            required:    option.required,
+            choices:     option.choices,
+         })
+         .collect();
+      self.insert_command(tag, &name, description, options)
+   }
+}
+
+impl Guest {
+   fn insert_command(
+      &mut self,
+      tag: u32,
+      name: &str,
+      description: String,
+      options: Vec<CommandOptionSpec>,
+   ) -> Result<Resource<Command>, commands::CommandError> {
+      let key = name.trim().trim_start_matches('/').to_lowercase();
+      if key.is_empty() || key.contains(char::is_whitespace) {
+         return Err(commands::CommandError::Taken);
+      }
+      lock(&COMMANDS).insert(key.clone(), WasmCommand {
+         plugin: self.plugin.name.clone(),
+         description,
+         tag,
+         session: self.session.clone(),
+         options,
+      });
+      self
+         .table
+         .push(Command {
+            key,
+            session: self.session.clone(),
+         })
+         .map_err(|_| commands::CommandError::NotOnThisPlatform)
    }
 }
 
 impl commands::HostCommand for Guest {
    fn drop(&mut self, command: Resource<Command>) -> wasmtime::Result<()> {
-      self.table.delete(command)?;
+      let command = self.table.delete(command)?;
+      let mut commands = lock(&COMMANDS);
+      if commands
+         .get(&command.key)
+         .is_some_and(|current| Weak::ptr_eq(&current.session, &command.session))
+      {
+         commands.remove(&command.key);
+      }
+      drop(commands);
       Ok(())
+   }
+}
+
+/// The commands wasm plugins registered, as `(name, description, plugin)`.
+#[must_use]
+pub fn command_entries() -> Vec<(String, String, String)> {
+   command_specs()
+      .into_iter()
+      .map(|spec| (spec.name, spec.description, spec.plugin))
+      .collect()
+}
+
+/// The commands wasm plugins registered, with the options each declared.
+#[must_use]
+pub fn command_specs() -> Vec<CommandSpec> {
+   lock(&COMMANDS)
+      .iter()
+      .map(|(name, command)| CommandSpec {
+         name:        name.clone(),
+         description: command.description.clone(),
+         plugin:      command.plugin.clone(),
+         options:     command.options.clone(),
+      })
+      .collect()
+}
+
+/// Whether the wasm command `name` declared named options.
+#[must_use]
+pub fn command_has_options(name: &str) -> bool {
+   lock(&COMMANDS)
+      .get(&name.to_lowercase())
+      .is_some_and(|command| !command.options.is_empty())
+}
+
+/// Runs the wasm command `name` with `args` for a message to `channel`.
+/// Returns false when no wasm plugin registered that name.
+#[must_use]
+pub fn run_command(name: &str, args: &str, channel: Option<&str>) -> bool {
+   let Some((session, tag, plugin)) = lock(&COMMANDS)
+      .get(&name.to_lowercase())
+      .map(|command| (command.session.clone(), command.tag, command.plugin.clone()))
+   else {
+      return false;
+   };
+   let Some(session) = session.upgrade() else {
+      return false;
+   };
+   let channel = channel.and_then(|channel| channel.parse().ok());
+   let args = args.to_owned();
+   let title = format!("/{name}");
+   session.run(Box::new(move |accessor, exports| {
+      Box::pin(async move {
+         let Some(handler) = exports.commands.as_ref() else {
+            return Ok(());
+         };
+         let place = Place {
+            channel,
+            guild: None,
+         };
+         match handler.call_run(accessor, tag, args, place).await? {
+            CommandOutcome::None => {},
+            CommandOutcome::Reply(text) => reply(&plugin, &title, &text),
+            CommandOutcome::Send(text) => send_as_user(channel, &text),
+         }
+         Ok(())
+      })
+   }));
+   true
+}
+
+fn reply(plugin: &str, title: &str, text: &str) {
+   if let Some(platform) = crate::platform() {
+      platform.banner(plugin, title, Some(text), false, None);
+   } else {
+      log::info!("[{plugin}] {title}: {text}");
+   }
+}
+
+fn send_as_user(channel: Option<u64>, text: &str) {
+   let Some(channel) = channel else {
+      return;
+   };
+   let Ok(body) = serde_json::to_vec(&serde_json::json!({ "content": text })) else {
+      return;
+   };
+   let headers = vec![("Content-Type".to_owned(), "application/json".to_owned())];
+   if let Err(err) = crate::discord::send(
+      "POST",
+      &format!("/channels/{channel}/messages"),
+      headers,
+      body,
+   ) {
+      log::warn!("command send: {err}");
    }
 }
 

@@ -2926,7 +2926,21 @@ fn plugin_card(b: &Builder, plugin: &phoenix_runtime::PluginInfo) -> RawDiv {
          ),
       );
    }
-   let badge = b.compat_badge(DesktopCompat::of(&plugin.name, &plugin.header.platform));
+   let mut badges = b.h_row(6.0, false);
+   let mut any = false;
+   if let Some(badge) = b.compat_badge(DesktopCompat::of(&plugin.name, &plugin.header.platform)) {
+      badges = b.push_div(badges, badge);
+      any = true;
+   }
+   if let Some(label) = plugin.header.badge.as_deref() {
+      let tint =
+         crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().positive, None);
+      if let Some(chip) = b.chip(label, tint, 0.16) {
+         badges = b.push_div(badges, chip);
+         any = true;
+      }
+   }
+   let badge = any.then_some(badges);
    grid_card(b, &plugin.name, &desc, badge, controls)
 }
 

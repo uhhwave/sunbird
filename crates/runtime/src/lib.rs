@@ -56,6 +56,7 @@ pub mod permissions;
 mod platform;
 mod plugin_platform;
 pub mod remote;
+pub mod services;
 pub mod store;
 pub mod traffic;
 pub mod update;
@@ -295,6 +296,10 @@ pub struct Header {
    /// `// @min-sunbird <version>`, the oldest loader the plugin runs on,
    /// compared to [`update::VERSION`] as a string.
    pub min_sunbird: Option<String>,
+   /// `// @requires a,b`, plugin names evaluated before this one.
+   pub requires: Vec<String>,
+   /// `// @badge Ported`, a short label the settings page draws on the card.
+   pub badge: Option<String>,
 }
 
 impl Header {
@@ -323,6 +328,15 @@ impl From<&str> for Header {
             },
             "enabled" => header.default_off = value == "false",
             "min-sunbird" => header.min_sunbird = Some(value.to_owned()),
+            "badge" => header.badge = Some(value.to_owned()),
+            "requires" => {
+               header.requires = value
+                  .split([',', ' '])
+                  .map(str::trim)
+                  .filter(|name| !name.is_empty())
+                  .map(str::to_owned)
+                  .collect();
+            },
             _ => {},
          }
       }

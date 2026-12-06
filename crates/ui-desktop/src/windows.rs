@@ -5,6 +5,7 @@ use std::{
       PathBuf,
    },
    ptr,
+   slice,
    sync::{
       Mutex,
       MutexGuard,
@@ -162,6 +163,7 @@ unsafe extern "system" {
    fn CloseClipboard() -> i32;
    fn EmptyClipboard() -> i32;
    fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
+   fn GetClipboardData(format: u32) -> *mut c_void;
    fn RegisterClassExW(cls: *const WndClassExW) -> u16;
    fn RegisterWindowMessageW(name: *const u16) -> u32;
    fn CreateWindowExW(
@@ -734,6 +736,36 @@ fn copy(text: &str) -> Result<(), Error> {
    Ok(())
 }
 
+fn read() -> Result<String, Error> {
+   /// Clipboard text longer than this is almost certainly not what a plugin wants.
+   const MAX_UNITS: usize = 65_536;
+   // SAFETY: the clipboard handle stays open until the locked buffer is read and
+   // unlocked, and the slice is bounded by MAX_UNITS.
+   unsafe {
+      if OpenClipboard(ptr::null_mut()) == 0 {
+         return Err(os_err("OpenClipboard"));
+      }
+      let mem = GetClipboardData(CF_UNICODETEXT);
+      if mem.is_null() {
+         let err = os_err("GetClipboardData");
+         CloseClipboard();
+         return Err(err);
+      }
+      let locked = GlobalLock(mem);
+      if locked.is_null() {
+         let err = os_err("GlobalLock");
+         CloseClipboard();
+         return Err(err);
+      }
+      let units = slice::from_raw_parts(locked.cast::<u16>(), MAX_UNITS);
+      let nul = units.iter().position(|unit| *unit == 0).unwrap_or(MAX_UNITS);
+      let text = String::from_utf16_lossy(&units[..nul]);
+      GlobalUnlock(mem);
+      CloseClipboard();
+      Ok(text)
+   }
+}
+
 /// Opens `target` from a thread of its own. `ShellExecuteW` pumps window
 /// messages while it works, and from Discord's UI thread in the middle of an
 /// event (the `DevTools` shortcut, a link) that pump re-enters GPUI, which
@@ -1151,6 +1183,10 @@ impl DesktopHost for Host {
 
    fn copy(text: &str) -> Result<(), Error> {
       copy(text)
+   }
+
+   fn read() -> Result<String, Error> {
+      read()
    }
 
    fn open(target: &str) -> Result<(), Error> {

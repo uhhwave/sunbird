@@ -117,6 +117,79 @@ pub fn quick_reactions(count: u8) -> String {
    format!("quick-reactions-{count}")
 }
 
+/// One `option-kind` name as the generated enum variant.
+#[macro_export]
+macro_rules! option_kind {
+   (text) => {
+      sunbird::plugin::commands::OptionKind::Text
+   };
+   (integer) => {
+      sunbird::plugin::commands::OptionKind::Integer
+   };
+   (boolean) => {
+      sunbird::plugin::commands::OptionKind::Boolean
+   };
+   (number) => {
+      sunbird::plugin::commands::OptionKind::Number
+   };
+   (user) => {
+      sunbird::plugin::commands::OptionKind::User
+   };
+   (channel) => {
+      sunbird::plugin::commands::OptionKind::Channel
+   };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! option_required {
+   () => {
+      false
+   };
+   ($value:literal) => {
+      $value
+   };
+}
+
+/// Builds the `Vec<CommandOption>` `commands::register_with_options` takes.
+///
+/// ```ignore
+/// use sunbird::plugin::commands::register_with_options;
+///
+/// register_with_options(
+///    SAVE,
+///    "statuspreset",
+///    "Save, apply or list custom status presets",
+///    &sunbird_sdk::command_options![
+///       "action" => "save, apply, list or delete", text, required = true,
+///          choices = ["save", "apply", "list", "delete"];
+///       "name" => "Preset name", text, required = true;
+///       "text" => "Status text, for save", text;
+///    ],
+///    None,
+/// )
+/// ```
+#[macro_export]
+macro_rules! command_options {
+   ($(
+      $name:literal => $description:literal, $kind:ident
+      $(, required = $required:literal)?
+      $(, choices = [ $($choice:literal),* $(,)? ])?
+   );* $(;)?) => {
+      ::std::vec![
+         $(
+            sunbird::plugin::commands::CommandOption {
+               name:        $name.to_owned(),
+               description: $description.to_owned(),
+               kind:        $crate::option_kind!($kind),
+               required:    $crate::option_required!($($required)?),
+               choices:     ::std::vec![ $($($choice.to_owned()),*)? ],
+            }
+         ),*
+      ]
+   };
+}
+
 names! {
    /// API endpoints the host matches by name, for `discord.endpoint.named`.
    Api {

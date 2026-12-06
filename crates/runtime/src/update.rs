@@ -305,6 +305,11 @@ pub fn outdated(min_sunbird: &str) -> bool {
 /// `None` means up to date.
 fn query() -> Result<Option<Update>, String> {
    let site = Site::fetch()?;
+   // A site loader older than this build shipped plugin binaries compiled for
+   // that older loader. Offering them would be a downgrade, and a local build
+   // would otherwise see every plugin as changed because its bytes differ, so
+   // skip plugin updates while this build is ahead of the site.
+   let site_older = site.loader.as_str() < VERSION;
    let loader = (site.loader.as_str() > VERSION).then_some(site.loader);
    let updates_loader = crate::platform().is_some_and(<dyn crate::Platform>::updates_loader);
    // Plugins come along with an in-app loader update, so one tap brings both. Elsewhere the
@@ -313,7 +318,7 @@ fn query() -> Result<Option<Update>, String> {
    let mut plugins = Vec::new();
    let mut plugin_crcs = BTreeMap::new();
    let mut wasm = BTreeSet::new();
-   let running = if plugins_wait {
+   let running = if plugins_wait || site_older {
       Vec::new()
    } else {
       crate::plugins()

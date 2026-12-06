@@ -1039,6 +1039,17 @@ declare namespace Phoenix {
     /// without `http`.
     readonly ui: Ui;
     readonly platform: Platform;
+    /// This bundle's name, the filename without `.js` or `.wasm`.
+    readonly plugin: string;
+    /// The grants this plugin declared, after the manifest's shorthand names expand.
+    permissions(): string[];
+    /// Publishes a value other plugins can read with `require`. Re-publishing your own name
+    /// replaces it; another plugin's name is refused.
+    provide(name: string, value: unknown): void;
+    /// Reads a published service, or null. The value is a JSON copy, not a live reference.
+    require<T = unknown>(name: string): T | null;
+    /// Names of all published services, including those from WASM plugins.
+    services(): string[];
     readonly commands: Commands;
     readonly log: Log;
     readonly storage: Storage;
@@ -1051,8 +1062,17 @@ declare namespace Phoenix {
     onUnload(cleanup: () => void): void;
     /// Reaches any host with `http`, and throws without it.
     fetch(url: string, init?: FetchInit): Promise<FetchResponse>;
-    /// Resolves after `ms` milliseconds, at most an hour. QuickJS has no `setTimeout`.
+    /// Resolves after `ms` milliseconds, at most an hour. QuickJS has no native timers.
     sleep(ms: number): Promise<void>;
+    /// Runs `callback` after `ms` milliseconds (capped at an hour), passing `args`.
+    /// Returns a handle for `clearTimeout`; callbacks are cancelled on unload.
+    setTimeout(callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]): number;
+    /// Stops the callback with this handle. Does nothing if it already fired.
+    clearTimeout(handle: number): void;
+    /// Runs `callback` every `ms` milliseconds until cleared. The first run is after `ms`.
+    setInterval(callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]): number;
+    /// Stops the repeating callback with this handle.
+    clearInterval(handle: number): void;
     /// Discord's API through the app's own HTTP client, with the app's session headers. Paths are
     /// relative to the API base, like `/users/@me`. Rejects until the app has made a request of its
     /// own. Requests, `me`, `authorize` and interceptors need `discord`.
@@ -1140,6 +1160,8 @@ declare namespace Phoenix {
     /// to load, until Phoenix Unlock updates.
     minSunbird?: string;
     permissions?: Permission[];
+    /// Bundles evaluated before this one, so their published services are available at init.
+    requires?: string[];
   }
 
   /// What the plugin's `phoenix` object reaches. Anything left out is missing or refused.
@@ -1543,6 +1565,10 @@ declare namespace Phoenix {
     /// member list button (where Discord shows one), with `label` as its tooltip and `icon` mapped
     /// to Mana's icon of that name (`res://ic_mana_panel_open` is `PanelOpen`); `tint` is ignored.
     addHeaderButton(options: ButtonOptions): ButtonRemover;
+    /// Beside the GIF picker's search bar on Desktop Phoenix, where Discord draws a provider
+    /// selector. `icon` is SVG source or a `res://` Mana icon; the button shows `label` otherwise.
+    /// Returns a no-op handle when this build has no picker hook.
+    addGifPickerButton?(options: ButtonOptions): ButtonRemover;
     /// In the message box, left of the emoji button. On Desktop Phoenix too when `icon` is SVG
     /// source, drawn in the bar's icon color, or in `tint` while it is set; a `res://` icon shows
     /// `label` instead.
@@ -1605,6 +1631,7 @@ declare namespace Phoenix {
       icon?: Icon;
       danger?: boolean;
       priority?: number;
+      /// A Promise is allowed: its last answer is cached, and the menu redraws once it settles.
       visible?(ctx: MessageContext): boolean | Promise<boolean>;
       /// Required unless `children` is given.
       onPress?(ctx: MessageContext): void;
@@ -1665,6 +1692,12 @@ declare namespace Phoenix {
     /// buttons, the way attachments are, until the returned function runs. It applies to the
     /// avatars opened from then on. Desktop only, absent on runtimes from before it, and a no-op
     /// where the viewer could not be hooked.
+    /// Shows `count` quick reactions (1 to 20) in Desktop's message hover bar. The returned
+    /// function releases the hold; the plugin's unload releases it too.
+    setQuickReactions?(count: number): () => void;
+    /// Adds Discord's favorite star to media on Desktop builds that hook it. Pass `false` to
+    /// release the hold taken by an earlier `true`.
+    setFavoriteMedia?(on: boolean): void;
     unlockAvatarViewer?(): Remover;
     /// Unlocks Go Live's Nitro and boost tiers (HD, 1080p, 1440p, Source, 60 FPS) until the
     /// returned function runs. A no-op on mobile and where the checks could not be hooked.
@@ -1754,8 +1787,14 @@ declare namespace Phoenix {
     patchView?(name: string, patch: ViewPatch): ViewPatchHandle;
     /// Copies `text` to the device clipboard.
     copy(text: string): void;
+    /// Reads the system clipboard. Desktop Phoenix only, and unsupported where the OS backend
+    /// has no clipboard read. Rejects with the platform error.
+    readClipboard?(): Promise<string>;
     /// Opens an `https://`, `http://` or `discord://` link in the default browser, and throws for
     /// anything else. Links off Discord need `http`. Desktop only for now.
+    /// Sets the icon of a server folder in the channel list. The URL needs `http` unless it is on
+    /// Discord's own hosts. Returns a function that restores the original icon.
+    setFolderIcon?(folderId: number, url: string): () => void;
     openUrl?(url: string): void;
     /// A short message at the bottom of the screen, in a banner at the top on iOS, or in a banner
     /// in the bottom right corner on desktop.
@@ -1797,6 +1836,12 @@ declare namespace Phoenix {
 
   interface Stores {
     sql<Row = Record<string, unknown>>(query: string, ...args: unknown[]): Promise<Row[]>;
+    /// Cached objects by id, decoded from Phoenix's own store. `null` when not cached.
+    message<T = Record<string, unknown>>(id: string | number): Promise<T | null>;
+    guild<T = Record<string, unknown>>(id: string | number): Promise<T | null>;
+    user<T = Record<string, unknown>>(id: string | number): Promise<T | null>;
+    channel<T = Record<string, unknown>>(guildId: string | number, id: string | number): Promise<T | null>;
+    member<T = Record<string, unknown>>(guildId: string | number, userId: string | number): Promise<T | null>;
   }
 
   interface FetchInit {

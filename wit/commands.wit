@@ -5,10 +5,34 @@ interface commands {
 
    enum command-error { not-on-this-platform, taken }
 
+   /// What Discord lets a user type for an option. `choices` only applies to
+   /// string and integer options.
+   enum option-kind { text, integer, boolean, number, user, channel }
+
+   record command-option {
+      name: string,
+      description: string,
+      kind: option-kind,
+      required: bool,
+      choices: list<string>,
+   }
+
    resource command;
 
    /// Dropping the handle unregisters it.
    register: func(tag: u32, name: string, description: string, icon: option<icon>) -> result<command, command-error>;
+
+   /// Registers a command whose options Discord's `/` UI draws as named fields.
+   /// The handler's `args` is then a JSON object of the values it collected,
+   /// e.g. `{"action":"save","name":"work"}`. A command registered with no
+   /// options keeps the plain `args` string.
+   register-with-options: func(
+      tag: u32,
+      name: string,
+      description: string,
+      options: list<command-option>,
+      icon: option<icon>,
+   ) -> result<command, command-error>;
 }
 
 interface commands-handler {

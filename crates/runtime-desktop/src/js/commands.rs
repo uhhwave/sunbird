@@ -82,6 +82,21 @@ pub fn object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>
             info.set("name", entry.name)?;
             info.set("description", entry.description)?;
             info.set("plugin", entry.plugin)?;
+            let options = Array::new(ctx.clone())?;
+            for (index, option) in entry.options.iter().enumerate() {
+               let spec = Object::new(ctx.clone())?;
+               spec.set("name", option.name.clone())?;
+               spec.set("description", option.description.clone())?;
+               spec.set("kind", option.kind.name())?;
+               spec.set("required", option.required)?;
+               let choices = Array::new(ctx.clone())?;
+               for (choice_at, choice) in option.choices.iter().enumerate() {
+                  choices.set(choice_at, choice.clone())?;
+               }
+               spec.set("choices", choices)?;
+               options.set(index, spec)?;
+            }
+            info.set("options", options)?;
             list.set(at, info)?;
          }
          Ok::<_, rquickjs::Error>(list)
@@ -107,6 +122,7 @@ fn sync(registry: &Desktop<'_>) {
             name:        name.clone(),
             description: registered.description.clone(),
             plugin:      registered.plugin.clone(),
+            options:     Vec::new(),
          }
       })
       .collect::<Vec<_>>();
@@ -154,6 +170,9 @@ pub fn run(ctx: &Ctx<'_>, name: &str, args: &str, channel: &str) -> Outcome {
       if name.eq_ignore_ascii_case(phoenix_runtime::debug::COMMAND) {
          let channel = channel.to_owned();
          std::thread::spawn(move || phoenix_runtime::debug::send(&channel));
+         return Outcome::Nothing;
+      }
+      if phoenix_runtime::wasm::imports::run_command(name, args, Some(channel)) {
          return Outcome::Nothing;
       }
       return Outcome::Unknown;

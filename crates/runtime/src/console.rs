@@ -33,18 +33,28 @@ pub struct Line {
 }
 static SECRETS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Sets the values every later line is scrubbed of, each also in its
-/// URL-encoded form, since plugins put tokens in query strings.
+/// Adds values to scrub from every later line, each also in its URL-encoded
+/// form, since plugins put tokens in query strings.
+///
+/// Values accumulate because the `QuickJS` and WASM engines define settings
+/// independently; replacing the list here would drop the other engine's secrets.
 pub fn redact(secrets: impl IntoIterator<Item = String>) {
-   let mut all = Vec::new();
+   /// A plugin that changes a secret often must not grow this without bound.
+   const CAP: usize = 256;
+   let mut all = SECRETS.lock().unwrap_or_else(PoisonError::into_inner);
    for secret in secrets.into_iter().filter(|secret| !secret.is_empty()) {
       let encoded = url_encoded(&secret);
-      if encoded != secret {
+      if encoded != secret && !all.contains(&encoded) {
          all.push(encoded);
       }
-      all.push(secret);
+      if !all.contains(&secret) {
+         all.push(secret);
+      }
    }
-   *SECRETS.lock().unwrap_or_else(PoisonError::into_inner) = all;
+   if all.len() > CAP {
+      let extra = all.len() - CAP;
+      all.drain(..extra);
+   }
 }
 
 /// `text` as `encodeURIComponent` writes it.

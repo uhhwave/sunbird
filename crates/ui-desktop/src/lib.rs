@@ -150,6 +150,11 @@ trait DesktopHost {
       Err(Error::Unsupported)
    }
 
+   /// Reads text from the clipboard, for plugins with the `clipboard` surface.
+   fn read() -> Result<String, Error> {
+      Err(Error::Unsupported)
+   }
+
    /// Opens a URL or local path with the system handler. Callers have
    /// already checked the URL scheme.
    fn open(_target: &str) -> Result<(), Error> {
@@ -261,6 +266,11 @@ fn open_page(url: &str) {
 /// Copies `text` to the system clipboard.
 pub fn copy(text: &str) -> Result<(), Error> {
    Os::copy(text)
+}
+
+/// Reads text from the system clipboard.
+pub fn read() -> Result<String, Error> {
+   Os::read()
 }
 
 /// Opens the native OS file picker for choosing a `.js` plugin bundle to

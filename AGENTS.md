@@ -100,6 +100,16 @@ Changes land through Gerrit at https://review.sunbird.tools, which replicates `m
 - Patchsets that touch `.github/` get the CI link but no vote, since they can rewrite their own checks, so a maintainer sets Verified by hand.
 - `discord.yml` uploads each verified Discord build's `web/discord.json` change as `sunbird-bot`. Dependabot PRs come in through the same GitHub import.
 
+## Plugin authoring
+
+- Start with `bun scripts/new-plugin.ts <kebab-case-name> [description] [author]`. It creates the crate and adds it to the `plugins/` workspace. `docs/wasm-plugins.md` is the authoring guide, `docs/plugin-cookbook.md` has copy-paste recipes for each surface, `crates/runtime/phoenix.d.ts` is the JS API, and `wit/` is the wasm API.
+- Before a build, run `bun scripts/check-plugin.ts <name>` (or `--all`): it checks the manifest fields the site needs, grant and platform names, settings keys, slash-command names and option shapes, and workspace membership. `--build` also runs `cargo check --target wasm32-unknown-unknown`, and `--json` is for agents.
+- Most plugins are Rust components. Keep one `plugins/<name>/src/lib.rs`, declare grants in `#[sunbird_sdk::plugin(grants: [...])]`, and hold every subscription, node and interceptor in a thread-local that unload drops. Names use the SDK enums (`Event`, `Tweak`, `Slot`, `Decoration`, `Api`), not literals. `badge: "Ported"` labels a port on its card in Sunbird's settings page.
+- `bun scripts/watch-plugin.ts <name>` bundles on edit and PUTs the result to the Desktop debug shell. `cargo run -p plugin-pack -- plugins/<name> --out web/plugins` makes a release component; binaryen's `wasm-opt` must be on PATH.
+- Slash commands: prefer `commands::register_with_options` with `sunbird_sdk::command_options!` over the single `args` string, so Discord shows named options and choices. The handler gets one JSON object; parse it with `Value::parse`. `docs/wasm-plugins.md` has the shape, and `phoenix.commands.list()` reports each command's options for agents.
+- Plugins can share JSON services across both engines: `phoenix.provide`/`require` in JS and `sunbird::plugin::services` in wasm. Declare `requires` in a TypeScript manifest so a provider is evaluated first. Services disappear with their owner on unload.
+- A missing grant usually means a compile error from the macro or a runtime error naming the permission. Secrets must be `secret` settings; the JS redactor registers those values, and wasm settings now do too. Never send account-mutating requests or inject fake messages while testing.
+
 ## Replies
 
 - Verdict first: open with the answer, outcome, blocker, or side-effect boundary (`done locally, nothing committed or pushed`). Never open with greetings, validation, or process narration.

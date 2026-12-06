@@ -144,6 +144,7 @@ struct Manifest {
    #[serde(default)]
    enabled:     Option<bool>,
    min_sunbird: Option<String>,
+   badge:       Option<String>,
 }
 
 /// One interface a plugin may import, and the grant that allows it.
@@ -208,6 +209,7 @@ pub struct Exports {
    lifecycle:     handlers::lifecycle::Guest,
    settings:      Option<handlers::settings_handler::Guest>,
    ui:            Option<handlers::ui_handler::Guest>,
+   commands:      Option<handlers::commands_handler::Guest>,
    gateway:       Option<handlers::gateway_handler::Guest>,
    rewrite:       Option<handlers::rewrite_handler::Guest>,
    discord:       Option<handlers::discord_handler::Guest>,
@@ -235,6 +237,7 @@ impl Exports {
          lifecycle:     handlers::lifecycle::GuestIndices::new(pre)?.load(&mut *store, instance)?,
          settings:      optional!(settings_handler),
          ui:            optional!(ui_handler),
+         commands:      optional!(commands_handler),
          gateway:       optional!(gateway_handler),
          rewrite:       optional!(rewrite_handler),
          discord:       optional!(discord_handler),
@@ -303,6 +306,27 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[must_use]
 pub fn host() -> Option<&'static Host> {
    HOST.get()
+}
+
+/// Registers WASM secret setting values with the console scrubber. The JS
+/// engine calls the same redactor from its own settings path.
+pub(crate) fn redact_secrets() {
+   let Some(host) = HOST.get() else {
+      return;
+   };
+   let mut secrets = Vec::new();
+   for plugin in lock(&host.plugins).values() {
+      let specs = lock(&plugin.shared.specs);
+      let chosen = lock(&plugin.shared.chosen);
+      for spec in specs.iter() {
+         if let crate::Control::Secret(value) =
+            imports::setting_of(spec, chosen.get(&spec.key)).control
+         {
+            secrets.push(value);
+         }
+      }
+   }
+   crate::console::redact(secrets);
 }
 
 /// Starts the engine. Plugins load afterwards through [`Host::load`].
@@ -601,6 +625,8 @@ impl Host {
          author:      manifest.author,
          default_off: manifest.enabled == Some(false),
          min_sunbird: manifest.min_sunbird,
+         requires:    Vec::new(),
+         badge:       manifest.badge,
       };
       let Choices { enabled, chosen } = choices;
       let requested = enabled.unwrap_or(!header.default_off);
@@ -861,6 +887,7 @@ impl Host {
    }
 
    pub fn unload(&self, name: &str) {
+      crate::services::forget(name);
       let plugin = lock(&self.plugins).remove(name);
       if let Some(plugin) = plugin {
          plugin.stop(Lifecycle::Off);
@@ -872,6 +899,7 @@ impl Host {
          return;
       };
       lock(&plugin.shared.chosen).insert(key.to_owned(), value.clone());
+      redact_secrets();
       let key = key.to_owned();
       let Some(session) = plugin.session() else {
          return;

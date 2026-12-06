@@ -50,6 +50,11 @@
 !docs/
 !docs/phoenix-*.json
 !docs/phoenix-*.md
+!docs/port-status.md
+!docs/upstream-state.json
+!docs/upstream.md
+!docs/wasm-plugins.md
+!docs/plugin-cookbook.md
 
 !wit/
 !wit/*.wit
@@ -82,6 +87,7 @@
 !scripts/*.nu
 !scripts/*.ps1
 !scripts/*.py
+!scripts/*.ts
 !scripts/*.sh
 
 !web/
