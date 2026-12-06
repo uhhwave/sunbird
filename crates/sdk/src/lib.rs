@@ -203,6 +203,8 @@ macro_rules! command_options {
          ),*
       ]
    };
+}
+
 /// The `tweaks.take` name that plays Discord's own sounds (notifications,
 /// calls, mutes, not voice or video) at `percent` (0 to 100) of their volume
 /// on Desktop. The lowest any plugin holds wins.
