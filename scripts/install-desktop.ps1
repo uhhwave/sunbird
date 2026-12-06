@@ -3,11 +3,12 @@
 Installs this checkout's desktop build as the Sunbird that the shortcuts launch.
 
 .DESCRIPTION
-Copies the release launcher and loader from target/release to
-%LOCALAPPDATA%\Sunbird, writes version.txt from the checkout's commit, creates
-the Start Menu and Desktop shortcuts when they are missing, and pins
-auto_update=false in launcher.conf so the official catalog cannot replace this
-fork. Build first with scripts/dev.ps1 -Desktop -Release -NoLaunch.
+Copies a desktop launcher and loader from target/<profile> (release-fast when
+present, else release) to %LOCALAPPDATA%\Sunbird, writes version.txt from the
+checkout's commit, creates the Start Menu and Desktop shortcuts when they are
+missing, and pins auto_update=false in launcher.conf so the official catalog
+cannot replace this fork. Build first with scripts/dev.ps1 -Desktop -Release
+-NoLaunch, or pass -Profile release for the exact shipped build.
 
 .EXAMPLE
 .\scripts\install-desktop.ps1
@@ -17,12 +18,17 @@ fork. Build first with scripts/dev.ps1 -Desktop -Release -NoLaunch.
 #>
 param(
    [switch]$KeepUpdates,
-   [string]$Profile = 'release'
+   [string]$Profile
 )
 
 $ErrorActionPreference = 'Stop'
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $RepoRoot 'target' }
+# Prefer the fast local profile when it exists, so a standalone run after
+# `dev.ps1 -Desktop -Release` finds the build it just made.
+if (-not $Profile) {
+   $Profile = if (Test-Path (Join-Path $TargetDir 'release-fast\phoenix.dll')) { 'release-fast' } else { 'release' }
+}
 $built = Join-Path $TargetDir $Profile
 $launcher = Join-Path $built 'phoenix-inject.exe'
 $loader = Join-Path $built 'phoenix.dll'

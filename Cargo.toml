@@ -94,6 +94,15 @@ lto           = "fat"
 panic         = "unwind"
 strip         = true
 
+# Local fork builds. Fat LTO relinks the whole loader on any runtime change,
+# which takes tens of minutes; this profile keeps optimization but links
+# without LTO and with parallel codegen, so a rebuild is a minute or two.
+# `release` stays the shipped profile.
+[profile.release-fast]
+inherits      = "release"
+codegen-units = 16
+lto           = false
+
 [profile.dev-fast]
 inherits      = "release"
 codegen-units = 256

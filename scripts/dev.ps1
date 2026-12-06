@@ -14,7 +14,8 @@ Fast build, patch, install, hot-reload, and live debug CLI for Phoenix Unlock.
 .\scripts\dev.ps1 -Eval "phoenix.ui.root()"
 .\scripts\dev.ps1 -Test               # Run fast desktop Rust unit tests (phoenix-ui-mobile, phoenix-ui-desktop, phoenix-wire)
 .\scripts\dev.ps1 -Desktop            # Same loop for Desktop Phoenix: build, copy plugins, restart Discord through the injector
-.\scripts\dev.ps1 -Desktop -Release -Install  # Build release and install it as the shortcut's Sunbird
+.\scripts\dev.ps1 -Desktop -Release -Install  # Optimized local build (release-fast, no fat LTO) installed as the shortcut's Sunbird
+.\scripts\dev.ps1 -Desktop -Release -Ship -Install  # Exact shipped release profile (fat LTO, much slower)
 .\scripts\dev.ps1 -Desktop -Logs      # Any debug-shell command above, against Desktop Phoenix (no adb)
 .\scripts\dev.ps1 -Desktop -Events MESSAGE  # Gateway events, Discord's API requests and native hook hits on desktop
 .\scripts\dev.ps1 -Desktop -Eval "phoenix.native.strings('MESSAGE_CREATE')"
@@ -24,6 +25,7 @@ Fast build, patch, install, hot-reload, and live debug CLI for Phoenix Unlock.
 [CmdletBinding()]
 param(
    [switch]$Release,
+   [switch]$Ship,
    [switch]$SkipBuild,
    [switch]$NoInstall,
    [switch]$Install,
@@ -214,7 +216,7 @@ if ($Pr) {
 if ($Desktop) {
    Push-Location $RepoRoot
    try {
-      $profileName = if ($Release) { "release" } else { "dev-fast" }
+      $profileName = if ($Ship) { "release" } elseif ($Release) { "release-fast" } else { "dev-fast" }
       if (-not $SkipBuild) {
          # Git's MinGW dlltool writes raw-dylib import libraries its ld cannot
          # link, so take dlltool from the toolchain, with the `as` it runs from
@@ -233,7 +235,7 @@ if ($Desktop) {
          $env:CARGO_TARGET_DIR = $TargetDir
          Write-Host "Building phoenix-loader and phoenix-inject (windows, profile=$profileName)..."
          $cargoArgs = @("+stable-x86_64-pc-windows-gnu", "build", "-p", "phoenix-loader", "-p", "phoenix-inject")
-         if ($Release) { $cargoArgs += "--release" } else { $cargoArgs += @("--profile", "dev-fast") }
+         if ($Ship) { $cargoArgs += "--release" } elseif ($Release) { $cargoArgs += @("--profile", "release-fast") } else { $cargoArgs += @("--profile", "dev-fast") }
          & cargo @cargoArgs
          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       }
