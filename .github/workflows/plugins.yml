@@ -43,9 +43,11 @@ jobs:
         run: cargo check --locked --manifest-path plugins/Cargo.toml --workspace --target wasm32-unknown-unknown
       - name: Packaging tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y binaryen
           sudo npm install -g esbuild
+          # Pinned: Ubuntu's binaryen is too old for plugin-pack's
+          # --enable-bulk-memory-opt (it errors with "Unknown option").
+          curl -fsSL https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-x86_64-linux.tar.gz | tar -xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-version_134.a/bin" >> "$GITHUB_PATH"
       - name: Bundle plugins and the site index
         env:
           ESBUILD: esbuild

@@ -20,6 +20,10 @@ env:
   TRACKER: https://tracker.vendetta.rocks/tracker
 jobs:
   locators:
+    # Upstream's early warning against Discord's latest alpha. It goes red
+    # whenever a Discord update breaks a locator, until upstream fixes the
+    # locator; forks keep the macos job below and skip this noise.
+    if: github.repository == 'sunbird-tools/sunbird'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
