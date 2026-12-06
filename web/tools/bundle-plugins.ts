@@ -44,6 +44,7 @@ const banner = (manifest: Phoenix.Manifest): string => {
     manifest.platform !== undefined && `// @platform ${[manifest.platform].flat().join(',')}`,
     manifest.enabled === false && '// @enabled false',
     manifest.warning && `// @warning ${manifest.warning}`,
+    manifest.badge && `// @badge ${manifest.badge}`,
     manifest.unlisted && '// @unlisted',
     manifest.minSunbird && `// @min-sunbird ${manifest.minSunbird}`,
     permissions.length > 0 && `// @permissions ${permissions.join(' ')}`,

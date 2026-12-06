@@ -1153,6 +1153,8 @@ declare namespace Phoenix {
     enabled?: false;
     /// Shown on the site before the user installs it.
     warning?: string;
+    /// A short label drawn on the plugin's card in Sunbird's settings page, like "Ported".
+    badge?: string;
     /// Ships only in dev builds, never on the site or in its updates.
     unlisted?: true;
     /// The oldest Sunbird the plugin runs on, in the loader's dotted form like
