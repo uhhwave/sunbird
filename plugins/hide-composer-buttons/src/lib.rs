@@ -8,7 +8,31 @@ struct Options {
       default = true,
       hide = "composer.gift"
    )]
-   gift:  bool,
+   gift:    bool,
+   #[setting(
+      key = "gif",
+      title = "Hide GIF button",
+      description = "Remove the GIF picker button from the chat composer",
+      default = true,
+      hide = "composer.gif"
+   )]
+   gif:     bool,
+   #[setting(
+      key = "sticker",
+      title = "Hide Sticker button",
+      description = "Remove the sticker picker button from the chat composer",
+      default = true,
+      hide = "composer.sticker"
+   )]
+   sticker: bool,
+   #[setting(
+      key = "apps",
+      title = "Hide Apps button",
+      description = "Remove the apps button from the chat composer",
+      default = true,
+      hide = "composer.apps"
+   )]
+   apps:    bool,
    #[setting(
       key = "voice",
       title = "Hide Voice Message button",
@@ -16,7 +40,7 @@ struct Options {
       default = false,
       hide = "Record Voice Message"
    )]
-   voice: bool,
+   voice:   bool,
 }
 
 struct HideComposerButtons;
@@ -24,8 +48,8 @@ struct HideComposerButtons;
 #[sunbird_sdk::plugin(
    settings: Options,
    grants: [],
-   description: "Hides extra buttons in the message bar (Gift, Voice Message, etc.)",
-   version: "1.1.0",
+   description: "Hides extra buttons in the message bar (Gift, GIF, Sticker, Apps, Voice Message)",
+   version: "1.2.0",
    author: "mantikafasi",
 )]
 impl Plugin for HideComposerButtons {}

@@ -31,6 +31,62 @@ pub fn composer_buttons(ix: &Index<'_>) -> Found<usize> {
       .map(|func| func.start)
 }
 
+/// The GIF, sticker, and apps buttons' render hooks. Each is `None` on a build
+/// that changed shape, so the others still hide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ComposerIcons {
+   /// The call in the chat bar's button row that builds the GIF button, and
+   /// the `giflottie/icons/Gif.json` literal that tells it apart from the
+   /// sticker button's call to the same builder.
+   pub gif:     Option<(usize, usize)>,
+   /// The wrapper around the sticker button's render.
+   pub sticker: Option<usize>,
+   /// The wrapper around the apps button's render.
+   pub apps:    Option<usize>,
+}
+
+/// The chat bar's GIF, sticker, and apps buttons, which `phoenix.ui.hide`
+/// leaves out by wrapping their rendered elements in a `display: none` holder.
+///
+/// The row builds the GIF button inline, so its call site is the first call
+/// after the `giflottie/icons/Gif.json` load in the row's render. The sticker
+/// and apps buttons each have a small wrapper the row calls, found as the only
+/// caller of the render that loads their tooltip or id.
+pub fn composer_icons(ix: &Index<'_>) -> Found<ComposerIcons> {
+   let row = ix.literal(b"gift-button.wrap").one("composer buttons")?;
+   let gif = ix
+      .text(b"giflottie/icons/Gif.json")
+      .into_iter()
+      .find_map(|icon| {
+         let load = ix
+            .loads_of(icon..icon + 1)
+            .into_iter()
+            .filter(|&(site, _)| row.start <= site && site < row.end)
+            .map(|(site, _)| site)
+            .max()?;
+         row.calls_at()
+            .into_iter()
+            .find(|&(site, _)| site > load)
+            .map(|(site, _)| (site, icon))
+      });
+   let sticker = ix
+      .literal(b"Open sticker picker")
+      .one("sticker button")
+      .ok()
+      .and_then(|render| render.callers().one("sticker wrapper").ok())
+      .map(|wrapper| wrapper.start);
+   let apps = ix
+      .literal(b"apps-button")
+      .one("apps button")
+      .ok()
+      .and_then(|render| render.callers().one("apps wrapper").ok())
+      .map(|wrapper| wrapper.start);
+   if gif.is_none() && sticker.is_none() && apps.is_none() {
+      return Err("no composer icon buttons found".to_owned());
+   }
+   Ok(ComposerIcons { gif, sticker, apps })
+}
+
 /// The branch that leaves the composer's Nitro gift button out, and the
 /// patch jumping there unconditionally.
 ///

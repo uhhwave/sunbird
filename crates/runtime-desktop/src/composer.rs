@@ -7,13 +7,23 @@ use std::sync::{
    Mutex,
    OnceLock,
    PoisonError,
+   atomic::{
+      AtomicBool,
+      Ordering,
+   },
 };
 
+use phoenix_hook::image::Image;
 use phoenix_sigs::locate::{
    CodePatch,
    apply_all,
-   composer::composer_gift,
+   composer::{
+      composer_gift,
+      composer_icons,
+   },
 };
+
+use crate::gpui::RawAnyElement;
 
 static GIFT: OnceLock<CodePatch> = OnceLock::new();
 /// Plugins holding the gift button hidden.
@@ -56,6 +66,230 @@ pub fn hide_gift(hide: bool) -> bool {
    true
 }
 
+#[cfg(x86_desktop)]
+static GIF_HIDDEN: AtomicBool = AtomicBool::new(false);
+static STICKER_HIDDEN: AtomicBool = AtomicBool::new(false);
+static APPS_HIDDEN: AtomicBool = AtomicBool::new(false);
+#[cfg(x86_desktop)]
+static GIF_HIDERS: Mutex<usize> = Mutex::new(0);
+static STICKER_HIDERS: Mutex<usize> = Mutex::new(0);
+static APPS_HIDERS: Mutex<usize> = Mutex::new(0);
+
+/// The GIF icon literal the row passes to the shared button builder.
+#[cfg(x86_desktop)]
+static GIF_ICON: OnceLock<usize> = OnceLock::new();
+
+/// Hooks the GIF, sticker, and apps buttons from [`crate::prepare`]. Their
+/// rendered elements go inside a `display: none` holder while a plugin holds
+/// the matching `phoenix.ui.hide` id.
+pub fn install_icons(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let found = match crate::located::get("composer::composer_icons", || composer_icons(ix)) {
+      Ok(found) => found,
+      Err(err) => {
+         log::warn!("composer icons: {err}, GIF, sticker and apps buttons stay");
+         return;
+      },
+   };
+   if let Some((site, icon)) = found.gif {
+      #[cfg(x86_desktop)]
+      {
+         // SAFETY: runs from `prepare` before Discord's threads; `gif_detour`
+         // takes the builder's eight arguments and calls it through `ORIG_GIF`.
+         if let Some(orig) = unsafe {
+            crate::hook_call::<GifFn>(
+               image,
+               site,
+               gif_detour as *const () as usize,
+               "composer GIF button",
+            )
+         } {
+            let _ = GIF_ICON.set(icon);
+            let _ = ORIG_GIF.set(orig);
+            log::info!("composer GIF: hooked the button's build @ {site:#x}");
+         }
+      }
+      #[cfg(not(x86_desktop))]
+      {
+         let _ = (image, site, icon);
+         log::warn!("composer GIF: call-site hooks are x86 only, the GIF button stays");
+      }
+   }
+   if let Some(target) = found.sticker {
+      // SAFETY: runs from `prepare` before Discord's threads; `sticker_detour`
+      // takes the wrapper's four arguments and calls it through `ORIG_STICKER`.
+      if let Some(orig) = unsafe {
+         crate::hook_sret::<WrapperFn>(
+            image,
+            target,
+            sticker_detour as *const () as usize,
+            "composer sticker button",
+         )
+      } {
+         let _ = ORIG_STICKER.set(orig);
+         log::info!("composer sticker: hooked the button @ {target:#x}");
+      }
+   }
+   if let Some(target) = found.apps {
+      // SAFETY: as above, with `apps_detour` and `ORIG_APPS`.
+      if let Some(orig) = unsafe {
+         crate::hook_sret::<WrapperFn>(
+            image,
+            target,
+            apps_detour as *const () as usize,
+            "composer apps button",
+         )
+      } {
+         let _ = ORIG_APPS.set(orig);
+         log::info!("composer apps: hooked the button @ {target:#x}");
+      }
+   }
+}
+
+/// Hides the GIF button until the matching `hide_gif(false)`. False when this
+/// build's button was not found.
+#[cfg(x86_desktop)]
+pub fn hide_gif(hide: bool) -> bool {
+   set_hidden(&GIF_HIDDEN, &GIF_HIDERS, ORIG_GIF.get().is_some(), hide)
+}
+
+/// Hides the GIF button until the matching `hide_gif(false)`. False when this
+/// build's button was not found.
+#[cfg(not(x86_desktop))]
+pub fn hide_gif(_hide: bool) -> bool {
+   false
+}
+
+/// Hides the sticker button until the matching `hide_sticker(false)`.
+pub fn hide_sticker(hide: bool) -> bool {
+   set_hidden(
+      &STICKER_HIDDEN,
+      &STICKER_HIDERS,
+      ORIG_STICKER.get().is_some(),
+      hide,
+   )
+}
+
+/// Hides the apps button until the matching `hide_apps(false)`.
+pub fn hide_apps(hide: bool) -> bool {
+   set_hidden(&APPS_HIDDEN, &APPS_HIDERS, ORIG_APPS.get().is_some(), hide)
+}
+
+fn set_hidden(hidden: &AtomicBool, hiders: &Mutex<usize>, installed: bool, hide: bool) -> bool {
+   if !installed {
+      return false;
+   }
+   let mut hiders = hiders.lock().unwrap_or_else(PoisonError::into_inner);
+   let before = *hiders > 0;
+   *hiders = if hide {
+      *hiders + 1
+   } else {
+      hiders.saturating_sub(1)
+   };
+   let after = *hiders > 0;
+   drop(hiders);
+   if before != after {
+      hidden.store(after, Ordering::Release);
+      invalidate_composers();
+   }
+   true
+}
+
+fn invalidate_composers() {
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   crate::redraw::invalidate_composers_or_fallback();
+   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   crate::accessories::invalidate_discord_windows();
+}
+
+type WrapperFn =
+   unsafe extern "C" fn(*mut RawAnyElement, usize, usize, usize) -> *mut RawAnyElement;
+static ORIG_STICKER: OnceLock<WrapperFn> = OnceLock::new();
+static ORIG_APPS: OnceLock<WrapperFn> = OnceLock::new();
+
+unsafe extern "C" fn sticker_detour(
+   out: *mut RawAnyElement,
+   a1: usize,
+   a2: usize,
+   a3: usize,
+) -> *mut RawAnyElement {
+   let orig = *ORIG_STICKER
+      .get()
+      .expect("the detour only runs once ORIG_STICKER is set");
+   // SAFETY: forwards the wrapper's own arguments.
+   let out = unsafe { orig(out, a1, a2, a3) };
+   if STICKER_HIDDEN.load(Ordering::Acquire) {
+      // SAFETY: `out` is the wrapper's return slot.
+      unsafe { hide_in_place(out) };
+   }
+   out
+}
+
+unsafe extern "C" fn apps_detour(
+   out: *mut RawAnyElement,
+   a1: usize,
+   a2: usize,
+   a3: usize,
+) -> *mut RawAnyElement {
+   let orig = *ORIG_APPS
+      .get()
+      .expect("the detour only runs once ORIG_APPS is set");
+   // SAFETY: forwards the wrapper's own arguments.
+   let out = unsafe { orig(out, a1, a2, a3) };
+   if APPS_HIDDEN.load(Ordering::Acquire) {
+      // SAFETY: `out` is the wrapper's return slot.
+      unsafe { hide_in_place(out) };
+   }
+   out
+}
+
+#[cfg(x86_desktop)]
+type GifFn = unsafe extern "C" fn(
+   *mut RawAnyElement,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+) -> *mut RawAnyElement;
+#[cfg(x86_desktop)]
+static ORIG_GIF: OnceLock<GifFn> = OnceLock::new();
+
+#[cfg(x86_desktop)]
+unsafe extern "C" fn gif_detour(
+   out: *mut RawAnyElement,
+   a1: usize,
+   a2: usize,
+   a3: usize,
+   a4: usize,
+   a5: usize,
+   a6: usize,
+   a7: usize,
+) -> *mut RawAnyElement {
+   let orig = *ORIG_GIF
+      .get()
+      .expect("the detour only runs once ORIG_GIF is set");
+   // SAFETY: forwards the builder's own arguments.
+   let out = unsafe { orig(out, a1, a2, a3, a4, a5, a6, a7) };
+   if GIF_HIDDEN.load(Ordering::Acquire) && GIF_ICON.get() == Some(&a2) {
+      // SAFETY: `out` is the builder's return slot.
+      unsafe { hide_in_place(out) };
+   }
+   out
+}
+
+/// Replaces the element in `out` with one inside a `display: none` holder.
+unsafe fn hide_in_place(out: *mut RawAnyElement) {
+   if out.is_null() {
+      return;
+   }
+   // SAFETY: `out` holds the element the render just wrote.
+   let element = unsafe { std::ptr::read(out) };
+   // SAFETY: as above.
+   unsafe { std::ptr::write(out, crate::views::hide(element)) };
+}
+
 #[cfg(any(x86_desktop, target_os = "macos"))]
 pub fn active_view() -> Option<crate::redraw::EntityId> {
    ACTIVE_VIEW.get()
@@ -86,6 +320,10 @@ pub mod buttons {
    };
 
    use phoenix_hook::image::Image;
+   use phoenix_runtime::wasm::{
+      OWNED,
+      imports,
+   };
    use phoenix_sigs::locate::{
       clickable,
       composer,
@@ -117,10 +355,6 @@ pub mod buttons {
       },
       js,
       modal,
-   };
-   use phoenix_runtime::wasm::{
-      OWNED,
-      imports,
    };
 
    /// A plugin button as the render draws it: its icon, else its label, in

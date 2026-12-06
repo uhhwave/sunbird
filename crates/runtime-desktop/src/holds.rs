@@ -46,6 +46,9 @@ pub enum Hold {
    StayAfterForward,
    QuickReactions(u8),
    HiddenGift,
+   HiddenGif,
+   HiddenSticker,
+   HiddenApps,
    HiddenCalls,
    Spotify(Tweak),
    WheelLineHeight,
@@ -72,6 +75,9 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::WheelLineHeight => false,
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::HiddenGift => composer::hide_gift(true),
+      Hold::HiddenGif => composer::hide_gif(true),
+      Hold::HiddenSticker => composer::hide_sticker(true),
+      Hold::HiddenApps => composer::hide_apps(true),
       Hold::Spotify(tweak) => spotify::acquire(tweak),
       Hold::AvatarViewer => avatar_viewer::ready(),
       #[cfg(x86_desktop)]
@@ -132,6 +138,15 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          Hold::WheelLineHeight => {},
          Hold::HiddenGift => {
             composer::hide_gift(false);
+         },
+         Hold::HiddenGif => {
+            composer::hide_gif(false);
+         },
+         Hold::HiddenSticker => {
+            composer::hide_sticker(false);
+         },
+         Hold::HiddenApps => {
+            composer::hide_apps(false);
          },
          Hold::Spotify(tweak) => spotify::release(tweak),
          Hold::QuickReactions(_) => reactions_gone = true,
