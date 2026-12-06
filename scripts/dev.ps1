@@ -132,7 +132,7 @@ if ($Sigscan) {
    $tools = Join-Path (Split-Path $TargetDir -Parent) "wintools"
    if (Test-Path $tools) { $env:PATH = "$tools;$env:PATH" }
    $env:CARGO_TARGET_DIR = $TargetDir
-   & cargo +stable-x86_64-pc-windows-gnu build -q --release -p sigscan
+   & cargo +stable-x86_64-pc-windows-gnu build -q --profile dev-fast -p sigscan
    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
    # Package 2.0.2 renamed the executable; the newer one wins when both are there.
    $exe = Get-Item (Join-Path $env:LOCALAPPDATA "DiscordPhoenix\app\*") -Include Discord.exe, DiscordDevelopment.exe |
@@ -140,7 +140,7 @@ if ($Sigscan) {
    $sigscanArgs = @($exe)
    if ($Arg) { $sigscanArgs += $Arg }
    if ($Rest) { $sigscanArgs += $Rest }
-   & (Join-Path $TargetDir "release\sigscan.exe") @sigscanArgs
+   & (Join-Path $TargetDir "dev-fast\sigscan.exe") @sigscanArgs
    exit $LASTEXITCODE
 }
 if ($Eval) {
