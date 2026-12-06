@@ -4,6 +4,7 @@
 //! the plugin instead of reaching Discord.
 
 use std::{
+   borrow::Cow,
    sync::{
       Mutex,
       PoisonError,
@@ -292,10 +293,27 @@ fn add_entries(body: Vec<u8>) -> Vec<u8> {
 
 #[derive(Deserialize)]
 struct Interaction {
-   application_id: String,
-   channel_id:     String,
-   nonce:          Option<String>,
+   application_id: Id,
+   channel_id:     Id,
    data:           InteractionData,
+}
+
+/// A snowflake, which Discord writes as a string in the index but can send back
+/// as a JSON number, so both parse and the reply always uses a string.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+enum Id {
+   Text(String),
+   Number(u64),
+}
+
+impl Id {
+   fn as_str(&self) -> Cow<'_, str> {
+      match self {
+         Self::Text(text) => Cow::Borrowed(text),
+         Self::Number(number) => Cow::Owned(number.to_string()),
+      }
+   }
 }
 
 #[derive(Deserialize)]
@@ -311,14 +329,6 @@ struct InteractionOption {
    value: serde_json::Value,
 }
 
-/// What Discord would hear from an app that answered at once, so the client
-/// clears the pending command.
-#[derive(Serialize)]
-struct Answered<'a> {
-   id:    String,
-   nonce: &'a str,
-}
-
 /// Runs the plugin command an interaction names and keeps the interaction from
 /// Discord, which has no Sunbird app to deliver it to.
 pub fn intercept(method: &str, path: &str, body: &[u8]) -> Option<RequestAction> {
@@ -326,12 +336,14 @@ pub fn intercept(method: &str, path: &str, body: &[u8]) -> Option<RequestAction>
       return None;
    }
    let interaction = serde_json::from_slice::<Interaction>(body).ok()?;
-   if interaction.application_id != APP_ID {
+   if &*interaction.application_id.as_str() != APP_ID {
       return None;
    }
-   if let Some(nonce) = &interaction.nonce {
-      answer(nonce);
-   }
+   // Answer before doing anything else: Discord's client keeps a local
+   // "waiting" placeholder for the command and clears it when the interaction
+   // succeeds. Without an answer the channel shows "The application did not
+   // respond" after a few seconds even though the plugin already ran.
+   answer(body);
    let name = interaction.data.name;
    // A wasm command that declared options gets them as one JSON object, so a
    // plugin reads `{"action":"save","name":"work"}` rather than parsing words.
@@ -350,7 +362,7 @@ pub fn intercept(method: &str, path: &str, body: &[u8]) -> Option<RequestAction>
          .and_then(|option| option.value.as_str().map(str::to_owned))
          .unwrap_or_default()
    };
-   let channel = interaction.channel_id;
+   let channel = interaction.channel_id.as_str().into_owned();
    if phoenix_runtime::wasm::imports::run_command(&name, &args, Some(&channel)) {
       return Some(RequestAction::Drop);
    }
@@ -358,15 +370,93 @@ pub fn intercept(method: &str, path: &str, body: &[u8]) -> Option<RequestAction>
    Some(RequestAction::Drop)
 }
 
-fn answer(nonce: &str) {
+fn answer(body: &[u8]) {
+   if let Some(payload) = answered(body) {
+      gateway_send::inject("INTERACTION_SUCCESS", &payload);
+   }
+}
+
+/// The `INTERACTION_SUCCESS` payload that clears the message the client drew
+/// for a slash command.
+///
+/// The event parses as `InteractionDispatch`, which carries only id, nonce and
+/// `reason_code`, while the body is an `InteractionRequest` with many more
+/// fields. The client matches the message by nonce, so that is what the payload
+/// keeps; id shares the nonce when the request has none of its own, because the
+/// client has no server-assigned id to match yet.
+fn answered(body: &[u8]) -> Option<serde_json::Value> {
    const DISCORD_EPOCH_MS: u128 = 1_420_070_400_000;
 
-   let now = SystemTime::now()
-      .duration_since(UNIX_EPOCH)
-      .map_or(0, |since| since.as_millis());
-   let id = (now.saturating_sub(DISCORD_EPOCH_MS) << 22).to_string();
-   let answered = Answered { id, nonce };
-   for event in ["INTERACTION_CREATE", "INTERACTION_SUCCESS"] {
-      gateway_send::inject(event, &answered);
+   let request = serde_json::from_slice::<serde_json::Value>(body).ok()?;
+   let field = |key: &str| {
+      request
+         .get(key)
+         .filter(|value| !value.is_null())
+         .cloned()
+   };
+   let nonce = field("nonce");
+   let id = field("id");
+   // A pending command only clears when the nonce matches the message the
+   // client drew, so say which correlation the request offered: an unhappy
+   // answer here means Discord sent neither field and no reply can match.
+   log::info!(
+      "interaction: answering with nonce={} id={}",
+      nonce.is_some(),
+      id.is_some()
+   );
+   let nonce = nonce.or_else(|| id.clone()).unwrap_or_else(|| {
+      let now = SystemTime::now()
+         .duration_since(UNIX_EPOCH)
+         .map_or(0, |since| since.as_millis());
+      serde_json::Value::String((now.saturating_sub(DISCORD_EPOCH_MS) << 22).to_string())
+   });
+   let id = id.unwrap_or_else(|| nonce.clone());
+   Some(serde_json::json!({
+      "id": id,
+      "nonce": nonce,
+      "reason_code": serde_json::Value::Null,
+   }))
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn answered_keeps_the_nonce_the_request_sent() {
+      let payload = answered(
+         br#"{"application_id":"1","channel_id":"2","nonce":"9007199254740993",
+              "data":{"name":"preview"}}"#,
+      )
+      .expect("a JSON request answers");
+      assert_eq!(payload["nonce"], "9007199254740993");
+      assert_eq!(payload["id"], "9007199254740993");
+   }
+
+   #[test]
+   fn answered_keeps_a_numeric_nonce_numeric() {
+      let payload = answered(br#"{"nonce":9007199254740993}"#).expect("a JSON request answers");
+      assert_eq!(payload["nonce"], serde_json::json!(9_007_199_254_740_993_u64));
+   }
+
+   #[test]
+   fn answered_uses_the_id_when_there_is_no_nonce() {
+      let payload = answered(br#"{"id":"42"}"#).expect("a JSON request answers");
+      assert_eq!(payload["id"], "42");
+      assert_eq!(payload["nonce"], "42");
+   }
+
+   #[test]
+   fn answered_invents_a_snowflake_without_id_or_nonce() {
+      let payload = answered(br#"{"data":{}}"#).expect("a JSON request answers");
+      let nonce = payload["nonce"].as_str().expect("a string snowflake");
+      assert!(!nonce.is_empty() && nonce.bytes().all(|byte| byte.is_ascii_digit()));
+      assert_eq!(payload["id"], payload["nonce"]);
+   }
+
+   #[test]
+   fn answered_ignores_a_body_that_is_not_json() {
+      assert!(answered(b"").is_none());
+      assert!(answered(b"not json").is_none());
    }
 }
