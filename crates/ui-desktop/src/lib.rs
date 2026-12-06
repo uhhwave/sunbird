@@ -333,7 +333,10 @@ pub fn pick_file(kind: &str) -> Option<(String, Vec<u8>)> {
 /// install (`(file_name, bytes)`).
 #[must_use]
 pub fn pick_plugin_file() -> Option<(String, Vec<u8>)> {
-   pick_file("js")
+   let path = Os::pick_plugin_path()?;
+   let name = path.file_name()?.to_string_lossy().into_owned();
+   let bytes = std::fs::read(&path).ok()?;
+   Some((name, bytes))
 }
 
 /// Milliseconds since the last keyboard or mouse input, where measurable.

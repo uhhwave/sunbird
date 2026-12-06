@@ -44,10 +44,7 @@ use phoenix_runtime::{
       Cell,
    },
 };
-use phoenix_runtime::{
-   IconSpec,
-   ShortcutSpec as Shortcut,
-};
+use phoenix_runtime::ShortcutSpec as Shortcut;
 use rquickjs::{
    Array,
    CatchResultExt,

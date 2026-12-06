@@ -1181,6 +1181,10 @@ impl Guest {
 }
 
 impl discord::Host for Guest {
+   fn input_idle_ms(&mut self) -> Option<u64> {
+      crate::platform().and_then(crate::platform::Platform::input_idle_ms)
+   }
+
    fn observe(
       &mut self,
       tag: u32,
@@ -1266,10 +1270,6 @@ async fn api_bytes(
 }
 
 impl<T: Send> discord::HostWithStore<T> for HasSelf<Guest> {
-   fn input_idle_ms(_accessor: &Accessor<T, Self>) -> Option<u64> {
-      crate::platform().and_then(|platform| platform.input_idle_ms())
-   }
-
    async fn get(
       accessor: &Accessor<T, Self>,
       path: String,
