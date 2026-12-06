@@ -189,6 +189,11 @@ trait DesktopHost {
       Self::pick_path("js")
    }
 
+   /// Milliseconds since the last keyboard or mouse input, where measurable.
+   fn input_idle_ms() -> Option<u64> {
+      None
+   }
+
    fn notify(_title: &str, _body: &str) {}
 
    /// Starts the tray and hotkeys after [`config`] is set.
@@ -329,6 +334,12 @@ pub fn pick_file(kind: &str) -> Option<(String, Vec<u8>)> {
 #[must_use]
 pub fn pick_plugin_file() -> Option<(String, Vec<u8>)> {
    pick_file("js")
+}
+
+/// Milliseconds since the last keyboard or mouse input, where measurable.
+#[must_use]
+pub fn input_idle_ms() -> Option<u64> {
+   Os::input_idle_ms()
 }
 
 /// Opens the native OS file picker for a `.js` plugin bundle to install.

@@ -790,6 +790,12 @@ pub trait Platform: Sync {
       None
    }
 
+   /// Milliseconds since the last keyboard or mouse input, where the
+   /// platform can measure it.
+   fn input_idle_ms(&self) -> Option<u64> {
+      None
+   }
+
    fn action_added(&self, _action: &WasmAction) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }

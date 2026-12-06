@@ -58,6 +58,7 @@ members  = [
   "valid-user",
   "view-icons",
   "view-raw",
+  "custom-idle",
   "voice-download",
   "who-reacted",
   "gif-paste",

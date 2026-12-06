@@ -208,6 +208,7 @@ unsafe extern "system" {
    fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
    fn PostQuitMessage(code: i32);
    fn MessageBoxW(hwnd: *mut c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+   fn GetLastInputInfo(info: *mut LastInputInfo) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -245,6 +246,7 @@ unsafe extern "system" {
       name: *const u16,
    ) -> *mut c_void;
    fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
+   fn GetTickCount() -> u32;
 }
 
 #[link(name = "shell32")]
@@ -264,6 +266,12 @@ unsafe extern "system" {
 unsafe extern "system" {
    fn CoInitializeEx(reserved: *mut c_void, coinit: u32) -> i32;
    fn CoUninitialize();
+}
+
+#[repr(C)]
+struct LastInputInfo {
+   cb_size: u32,
+   dw_time: u32,
 }
 
 #[repr(C)]
@@ -832,6 +840,21 @@ fn shell_execute(target: &str) -> Result<(), Error> {
    Ok(())
 }
 
+/// Milliseconds since the last keyboard or mouse input.
+pub fn input_idle_ms() -> Option<u64> {
+   let mut info = LastInputInfo {
+      cb_size: u32::try_from(size_of::<LastInputInfo>()).ok()?,
+      dw_time: 0,
+   };
+   // SAFETY: `info` is a valid LASTINPUTINFO with cbSize set, as the API requires.
+   if unsafe { GetLastInputInfo(&raw mut info) } == 0 {
+      return None;
+   }
+   // SAFETY: a plain tick count read, no pointers involved.
+   let now = unsafe { GetTickCount() };
+   Some(u64::from(now.wrapping_sub(info.dw_time)))
+}
+
 /// Opens the native Windows file picker filtered to `kind`.
 fn pick_path(kind: &str) -> Option<PathBuf> {
    let (filter, title, def_ext) = match kind {
@@ -1327,6 +1350,10 @@ impl DesktopHost for Host {
 
    fn pick_path(kind: &str) -> Option<PathBuf> {
       pick_path(kind)
+   }
+
+   fn input_idle_ms() -> Option<u64> {
+      input_idle_ms()
    }
 
    fn notify(title: &str, body: &str) {

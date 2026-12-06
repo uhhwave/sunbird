@@ -1407,6 +1407,10 @@ impl Platform for Desktop {
       phoenix_ui_desktop::pick_file(kind)
    }
 
+   fn input_idle_ms(&self) -> Option<u64> {
+      phoenix_ui_desktop::input_idle_ms()
+   }
+
    fn action_added(&self, action: &WasmAction) -> Result<(), UiRefusal> {
       if !context_menu::supports(action.target) {
          return Err(UiRefusal::NotOnThisPlatform);
