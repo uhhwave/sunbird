@@ -18,6 +18,10 @@ use std::{
    sync::{
       Arc,
       OnceLock,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
    },
 };
 
@@ -47,6 +51,8 @@ pub struct TrayConfig {
    pub plugins_dir:      PathBuf,
    pub on_reload_all:    Option<Arc<dyn Fn() + Send + Sync>>,
    pub on_check_updates: Option<Arc<dyn Fn() + Send + Sync>>,
+   /// Restarts Discord with every plugin off for one start.
+   pub on_safe_restart:  Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// What the tray menu offers, the same on every OS.
@@ -61,6 +67,7 @@ enum TrayAction {
    CheckUpdates,
    CopyUrl,
    OpenPlugins,
+   SafeRestart,
 }
 
 impl TrayAction {
@@ -72,7 +79,7 @@ impl TrayAction {
          reason = "the Windows menu has its own labels with hotkey hints"
       )
    )]
-   const MENU: [Option<Self>; 7] = [
+   const MENU: [Option<Self>; 9] = [
       Some(Self::OpenDevtools),
       None,
       Some(Self::ReloadAll),
@@ -80,6 +87,8 @@ impl TrayAction {
       None,
       Some(Self::CopyUrl),
       Some(Self::OpenPlugins),
+      None,
+      Some(Self::SafeRestart),
    ];
 
    #[cfg_attr(
@@ -96,6 +105,7 @@ impl TrayAction {
          Self::CheckUpdates => "Check for Updates",
          Self::CopyUrl => "Copy DevTools URL",
          Self::OpenPlugins => "Open Plugins Folder",
+         Self::SafeRestart => "Restart Without Plugins",
       }
    }
 
@@ -117,6 +127,13 @@ impl TrayAction {
          Self::CheckUpdates => {
             if let Some(check) = &config.on_check_updates {
                check();
+            }
+         },
+         Self::SafeRestart => {
+            if let Some(restart) = config.on_safe_restart.clone() {
+               // Restarting exits the process, so it runs off the menu's
+               // thread.
+               std::thread::spawn(move || restart());
             }
          },
          Self::CopyUrl => {
@@ -167,6 +184,11 @@ trait DesktopHost {
       None
    }
 
+   /// Asks for a `.js` or `.wasm` plugin with the native picker.
+   fn pick_plugin_path() -> Option<PathBuf> {
+      Self::pick_path("js")
+   }
+
    fn notify(_title: &str, _body: &str) {}
 
    /// Starts the tray and hotkeys after [`config`] is set.
@@ -193,6 +215,12 @@ trait DesktopHost {
 
    /// Makes `discord://` links start Discord through [`Self::launcher`].
    fn claim_links() -> Result<(), Error> {
+      Err(Error::Unsupported)
+   }
+
+   /// Makes Discord's own start-at-login entry start it through
+   /// [`Self::launcher`].
+   fn claim_startup() -> Result<(), Error> {
       Err(Error::Unsupported)
    }
 }
@@ -250,6 +278,18 @@ fn take_shortcut(shortcut: Shortcut) -> bool {
       .is_some_and(|handler| handler(shortcut))
 }
 
+static TAKE_F1: AtomicBool = AtomicBool::new(false);
+
+/// Has the platform key hooks drop F1 before Discord sees it while `on`.
+pub fn take_f1(on: bool) {
+   TAKE_F1.store(on, Ordering::Relaxed);
+}
+
+#[must_use]
+pub fn f1_taken() -> bool {
+   TAKE_F1.load(Ordering::Relaxed)
+}
+
 /// Opens the Sunbird `DevTools` / Runtime Console in the default browser
 /// ([`DEVTOOLS_SHORTCUT`] while Discord Phoenix is focused).
 pub fn open_devtools() {
@@ -282,6 +322,13 @@ pub fn pick_file(kind: &str) -> Option<(String, Vec<u8>)> {
    let name = path.file_name()?.to_string_lossy().into_owned();
    let bytes = std::fs::read(&path).ok()?;
    Some((name, bytes))
+}
+
+/// Opens the native OS file picker for choosing a `.js` or `.wasm` plugin to
+/// install (`(file_name, bytes)`).
+#[must_use]
+pub fn pick_plugin_file() -> Option<(String, Vec<u8>)> {
+   pick_file("js")
 }
 
 /// Opens the native OS file picker for a `.js` plugin bundle to install.
@@ -345,6 +392,11 @@ pub fn claim_links() -> Result<(), Error> {
    Os::claim_links()
 }
 
+/// Makes Discord's own "open on startup" switch start Discord with Sunbird.
+pub fn claim_startup() -> Result<(), Error> {
+   Os::claim_startup()
+}
+
 /// Shows a short desktop toast / notification message.
 pub fn toast(message: &str) {
    log::info!("[toast] {message}");
@@ -384,7 +436,7 @@ mod tests {
    #[test]
    fn tray_menu_lists_every_action_once() {
       let actions = TrayAction::MENU.iter().flatten().collect::<Vec<_>>();
-      assert_eq!(actions.len(), 5);
+      assert_eq!(actions.len(), 6);
       for (at, action) in actions.iter().enumerate() {
          assert!(!actions[at + 1..].contains(action));
          assert_ne!(action.label(), "");

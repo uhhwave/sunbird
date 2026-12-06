@@ -45,6 +45,8 @@ mod looks;
 pub mod mana_theme;
 mod members;
 mod message;
+#[cfg(x86_desktop)]
+mod message_fade;
 mod modal;
 mod notices;
 mod observers;
@@ -59,17 +61,20 @@ mod redraw;
 mod restart;
 mod roles;
 mod rows;
+mod safe_mode;
 mod selectable;
 mod server_list;
 mod server_tooltip;
 mod settings;
 mod shortcuts;
 mod sidebar;
+mod sound_volume;
 mod spotify;
 mod staff;
 mod sticker;
 mod stream;
 mod toolbar;
+mod user_link;
 mod user_panel;
 mod views;
 #[cfg(target_os = "linux")] mod wheel;
@@ -402,6 +407,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("spotify", || spotify::install(&ix));
    feature("sidebar", || sidebar::install(&image, &ix));
    feature("forward", || forward::install(&ix));
+   feature("user_link", || user_link::install(&ix));
    feature("reactions", || reactions::install(&ix));
    feature("toolbar", || toolbar::install(&image, &ix));
    feature("badges", || badges::install(&image, &ix));
@@ -410,9 +416,12 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("stream", || stream::install(&image, &ix));
    #[cfg(target_os = "linux")]
    feature("wheel", || wheel::install(&image, &ix));
+   #[cfg(x86_desktop)]
+   feature("message_fade", || message_fade::install(&image, &ix));
    feature("call_buttons", || call_buttons::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
+   feature("sound_volume", || sound_volume::install(&image, &ix));
    feature("gpui_font", || gpui_font::install(&image, &ix));
    feature("mana_theme", || mana_theme::install(&image, &ix));
    feature("gpui_theme", || gpui_theme::install(&image, &ix));
@@ -483,6 +492,7 @@ pub fn open_gate_only(home: &Path) -> Result<(), Error> {
 
 /// Starts phoenix inside Desktop Phoenix, on what [`prepare`] hooked.
 pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
+   safe_mode::begin(&home);
    mana_theme::load_persisted(&home);
    // `recovery` stages plugins for the loader it installs on every OS.
    phoenix_runtime::update::adopt_staged(&home, &home.join("plugins"));
@@ -885,15 +895,21 @@ impl Platform for Desktop {
          Tweak::CollapseChannels => Hold::CollapsedChannels,
          Tweak::ExpandProfileRoles => Hold::ExpandRoles,
          Tweak::StayAfterForward => Hold::StayAfterForward,
+         Tweak::OpenUnloadedUsers => Hold::OpenUnloadedUsers,
          Tweak::SpotifyKeepPlayingInVoice => Hold::Spotify(spotify::Tweak::NoAutoPause),
          Tweak::SpotifyKeepActivityWhenIdle => Hold::Spotify(spotify::Tweak::IdleActivity),
          Tweak::UnlockStreamQuality => Hold::StreamQuality,
          Tweak::WheelLineHeight if cfg!(target_os = "linux") => Hold::WheelLineHeight,
+         Tweak::NoAnimationMessageFade if cfg!(x86_desktop) => Hold::NoMessageFade,
          Tweak::QuickReactions(count) if (1..=reactions::MOST).contains(&count) => {
             Hold::QuickReactions(count)
          },
-         Tweak::QuickReactions(_) => return Err(UiRefusal::Failed),
-         Tweak::NoHaptics | Tweak::WheelLineHeight => return Err(UiRefusal::NotOnThisPlatform),
+         Tweak::SoundVolume(percent) if percent <= 100 => Hold::SoundVolume(percent),
+         Tweak::QuickReactions(_) | Tweak::SoundVolume(_) => return Err(UiRefusal::Failed),
+         Tweak::NoHaptics | Tweak::WheelLineHeight | Tweak::NoAnimationMessageFade => {
+            return Err(UiRefusal::NotOnThisPlatform);
+         },
+         Tweak::NoF1 => Hold::NoF1,
       };
       holds::take(plugin, hold)
          .map(Holding::Tweak)
@@ -1086,16 +1102,34 @@ impl Platform for Desktop {
          plugins_dir:      state.plugins_dir(),
          on_reload_all:    Some(Arc::new(phoenix_runtime::reload_all)),
          on_check_updates: Some(Arc::new(phoenix_runtime::update::check_now)),
+         on_safe_restart:  Some(Arc::new(safe_mode::restart_without_plugins)),
       });
-      let ready_body = format!(
-         "Open User Settings -> Sunbird, or press {} for DevTools",
-         phoenix_ui_desktop::DEVTOOLS_SHORTCUT
-      );
-      phoenix_ui_desktop::notify("Sunbird ready", Some(&ready_body));
+      if let Some(reason) = safe_mode::reason() {
+         let why = match reason {
+            safe_mode::Reason::Asked => "You restarted without plugins.",
+            safe_mode::Reason::Unclean => "Discord crashed or froze twice in a row.",
+         };
+         phoenix_ui_desktop::notify(
+            "Sunbird safe mode",
+            Some(&format!(
+               "{why} Plugins are off for this start. Restart Discord to load them again."
+            )),
+         );
+      } else {
+         let ready_body = format!(
+            "Open User Settings -> Sunbird, or press {} for DevTools",
+            phoenix_ui_desktop::DEVTOOLS_SHORTCUT
+         );
+         phoenix_ui_desktop::notify("Sunbird ready", Some(&ready_body));
+      }
       std::thread::spawn(discord_version::check);
       match phoenix_ui_desktop::claim_links() {
          Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
          Err(err) => log::info!("discord links stay with Discord: {err}"),
+      }
+      match phoenix_ui_desktop::claim_startup() {
+         Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
+         Err(err) => log::info!("discord startup stays with Discord: {err}"),
       }
       let config = config::load();
       if config.auto_update {
@@ -1373,8 +1407,12 @@ impl Platform for Desktop {
       phoenix_ui_desktop::pick_file(kind)
    }
 
-   fn action_added(&self, action: &WasmAction) {
+   fn action_added(&self, action: &WasmAction) -> Result<(), UiRefusal> {
+      if !context_menu::supports(action.target) {
+         return Err(UiRefusal::NotOnThisPlatform);
+      }
       context_menu::wasm_added(action);
+      Ok(())
    }
 
    fn action_removed(&self, action: &WasmAction) {

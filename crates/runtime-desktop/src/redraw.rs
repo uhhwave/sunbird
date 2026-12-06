@@ -656,8 +656,8 @@ mod transport {
                ptr::with_exposed_provenance(self.0),
                ptr::null_mut(),
                callback,
-            )
-         };
+            );
+         }
          true
       }
 

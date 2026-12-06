@@ -490,7 +490,7 @@ impl settings::Host for Guest {
          Control::Text(text) | Control::Secret(text) => settings::Value::Text(text),
          Control::Select { chosen, .. } => settings::Value::Text(chosen),
          Control::Number(number) => settings::Value::Number(number),
-         Control::Multi { .. } | Control::Button => settings::Value::None,
+         Control::Multi { .. } | Control::Button | Control::Notice { .. } => settings::Value::None,
       }
    }
 }
@@ -2566,6 +2566,15 @@ impl ui::Host for Guest {
       action: ui::MessageAction,
    ) -> Result<Resource<crate::wasm::actions::Action>, ui::UiError> {
       self.add_action(tag, action)
+   }
+
+   fn add_menu_action(
+      &mut self,
+      tag: u32,
+      target: ui::MenuTarget,
+      action: ui::MenuAction,
+   ) -> Result<Resource<crate::wasm::actions::Action>, ui::UiError> {
+      self.add_menu_row(tag, target, action)
    }
 
    fn current_place(&mut self) -> Place {

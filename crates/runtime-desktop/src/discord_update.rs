@@ -134,7 +134,6 @@ pub struct ManifestEntry {
 #[derive(Clone, Debug)]
 pub struct ManifestCatalog {
    pub entries: Vec<ManifestEntry>,
-   pub errors:  Vec<String>,
 }
 
 /// Cached state of the Windows manifest picker in Developer Mode.
@@ -356,7 +355,6 @@ pub fn download() {
 #[must_use]
 pub fn fetch_manifests() -> ManifestCatalog {
    let mut entries = Vec::new();
-   let mut errors = Vec::new();
 
    let (channel_results, pinned_result) = thread::scope(|scope| {
       let channel_handles = CHANNELS
@@ -381,16 +379,18 @@ pub fn fetch_manifests() -> ManifestCatalog {
    for (channel, result) in channel_results {
       match result {
          Ok(list) => entries.extend(list),
-         Err(err) => errors.push(format!("{channel}: {err}")),
+         // Discord serves only some channels at a time (ptb and stable
+         // answer 500 today), so a miss is logged rather than shown.
+         Err(err) => log::info!("discord manifest {channel}: {err}"),
       }
    }
    match pinned_result {
       Ok(Some(entry)) => entries.push(entry),
       Ok(None) => {},
-      Err(err) => errors.push(format!("discord.json: {err}")),
+      Err(err) => log::warn!("discord manifest discord.json: {err}"),
    }
 
-   ManifestCatalog { entries, errors }
+   ManifestCatalog { entries }
 }
 
 fn fetch_channel_manifest(channel: &str) -> Result<Vec<ManifestEntry>, String> {

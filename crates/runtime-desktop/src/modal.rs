@@ -180,6 +180,11 @@ pub enum ModalSection {
       title: Option<String>,
       text:  String,
    },
+   Notice {
+      title:  String,
+      text:   String,
+      danger: bool,
+   },
    /// Buttons in a page's footer, left of its Close.
    Footer(Vec<ModalButton>),
    Code {
@@ -935,6 +940,9 @@ fn wrap_scale_fade(
    raw.put(at.scale_from, MODAL_SCALE_FROM);
    raw.put(at.origin, 0u32);
    raw.put(at.fade, 1u8);
+   if let Some(size_full) = at.size_full {
+      raw.put(size_full, 1u8);
+   }
    // SAFETY: `into_any`, `caller_loc`, and every field offset in `at` were
    // decoded from Discord's binary and bounds-checked against `SCALE_FADE_CAP`.
    let out = unsafe {
@@ -3124,6 +3132,45 @@ fn build_page_body(
             }
             body = gpui::push_div(body, block);
          },
+         ModalSection::Notice {
+            title,
+            text,
+            danger,
+         } => {
+            let mut block = gpui::v_stack(6.0)?;
+            let pal = crate::mana_theme::sunbird_palette();
+            gpui::style_div(&mut block, |s| {
+               s.length(s.at.size[0], W_FULL);
+               s.lengths(&s.at.padding, gpui_px(12.0));
+               s.lengths(&s.at.corner_radii, gpui_px(8.0));
+               s.lengths(&s.at.border_widths, gpui_px(1.0));
+               if *danger {
+                  s.solid_background(crate::mana_theme::color_to_hsla(pal.danger, Some(0.10)));
+                  s.hsla(
+                     s.at.border_color,
+                     crate::mana_theme::color_to_hsla(pal.danger, Some(0.42)),
+                  );
+               } else {
+                  s.solid_background(crate::mana_theme::color_to_hsla(pal.text, Some(0.03)));
+                  s.hsla(
+                     s.at.border_color,
+                     crate::mana_theme::color_to_hsla(pal.border, Some(0.24)),
+                  );
+               }
+            });
+            let title_color = danger.then_some(crate::mana_theme::color_to_argb(pal.danger));
+            if !title.is_empty()
+               && let Some(heading) = plain_text_div(title, title_color, 14.0)
+            {
+               block = gpui::push_div(block, heading);
+            }
+            for line in text.lines() {
+               if let Some(paragraph) = plain_text_div(line, None, 13.5) {
+                  block = gpui::push_div(block, paragraph);
+               }
+            }
+            body = gpui::push_div(body, block);
+         },
          ModalSection::Code {
             title,
             text,
@@ -3899,7 +3946,9 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             FieldTarget::Install => {
                (
                   "Install Plugin from URL".to_owned(),
-                  Some("Paste an https:// URL pointing to a Sunbird .js plugin bundle.".to_owned()),
+                  Some(
+                     "Paste an https:// URL pointing to a Sunbird .js or .wasm plugin.".to_owned(),
+                  ),
                )
             },
          };

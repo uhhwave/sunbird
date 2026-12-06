@@ -79,6 +79,7 @@
 !plugins/*/manifest.ts
 !plugins/*/src/
 !plugins/*/src/**/
+!plugins/*/src/**/*.png
 !plugins/*/src/**/*.rs
 !plugins/*/src/**/*.ts
 !plugins/tsconfig.json

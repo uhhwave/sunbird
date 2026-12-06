@@ -97,6 +97,7 @@ use phoenix_sigs::{
          self,
          MessageMenu,
          SubmenuLayout,
+         TargetMenus,
       },
       message::{
          self,
@@ -261,6 +262,12 @@ pub static MESSAGE_CONTEXT_MENU: Locator<MessageMenu> =
    Locator::new("menu::message_context_menu", |ix| {
       menu::message_context_menu(ix)
    });
+pub static TARGET_MENUS: Locator<TargetMenus> = Locator::new("menu::target_menus", |ix| {
+   // The `MenuItem` stride comes from the message menu's layout, which is
+   // located and cached already.
+   let item = MESSAGE_CONTEXT_MENU.get(ix)?.layout.size;
+   menu::target_menus(ix, item)
+});
 pub static DM_ROW: Locator<DmRow> = Locator::new("rows::dm_row", |ix| rows::dm_row(ix));
 #[cfg(target_os = "linux")]
 pub static PRIMARY_DISPLAY: Locator<locate::LinuxPrimaryDisplay> =
@@ -339,6 +346,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       #[cfg(all(target_os = "linux", x86_desktop))]
       &LINUX_EVENT_LOOP,
       &MESSAGE_CONTEXT_MENU,
+      &TARGET_MENUS,
       &DM_ROW,
       &MODAL,
       #[cfg(target_os = "linux")]

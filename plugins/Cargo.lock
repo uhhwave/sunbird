@@ -29,6 +29,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "base64"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+
+[[package]]
 name = "better-gif-picker"
 version = "0.1.0"
 dependencies = [
@@ -138,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "favorite-anything"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -357,7 +363,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "new-guild-settings"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "no-accidental-calls"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "no-animations"
 version = "0.1.0"
 dependencies = [
  "sunbird-sdk",
@@ -366,6 +386,13 @@ dependencies = [
 [[package]]
 name = "no-blocked-messages"
 version = "1.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "no-f1"
+version = "0.1.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -394,6 +421,20 @@ dependencies = [
 [[package]]
 name = "no-reply-mention"
 version = "0.2.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "no-telemetry"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "notification-volume"
+version = "0.1.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -659,7 +700,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk"
-version = "0.6.9"
+version = "0.7.0"
 dependencies = [
  "sunbird-sdk-macros",
  "talc",
@@ -668,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk-macros"
-version = "0.6.9"
+version = "0.7.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -748,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "valid-user"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -771,6 +812,14 @@ dependencies = [
 name = "voice-download"
 version = "0.1.0"
 dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "voice-indicator"
+version = "0.1.0"
+dependencies = [
+ "base64",
  "sunbird-sdk",
 ]
 

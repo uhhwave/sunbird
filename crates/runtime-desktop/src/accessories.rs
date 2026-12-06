@@ -951,8 +951,15 @@ mod arm64 {
       true
    }
 
-   type BodyFn =
-      unsafe extern "C" fn(*const c_void, *mut c_void, usize, usize, usize, usize) -> Returned;
+   type BodyFn = unsafe extern "C" fn(
+      *const c_void,
+      *mut c_void,
+      usize,
+      usize,
+      usize,
+      usize,
+      usize,
+   ) -> Returned;
 
    /// What the builder leaves in `x0` and `x1`, passed back as is.
    #[repr(C)]
@@ -984,10 +991,11 @@ mod arm64 {
       a3: usize,
       a4: usize,
       a5: usize,
+      a6: usize,
    ) -> Returned {
       let orig = *BODY.get().expect("the detour only runs once BODY is set");
       // SAFETY: these are the body builder's own arguments, forwarded verbatim.
-      unsafe { super::tinting_body(view, config, || orig(view, config, a2, a3, a4, a5)) }
+      unsafe { super::tinting_body(view, config, || orig(view, config, a2, a3, a4, a5, a6)) }
    }
 
    /// The message the row renders, `row.rc -> Rc<Message>`, and its id.

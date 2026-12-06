@@ -23,12 +23,17 @@ members  = [
   "message-latency",
   "message-logger",
   "more-quick-reactions",
+  "new-guild-settings",
   "no-accidental-calls",
+  "no-animations",
   "no-blocked-messages",
+  "no-f1",
   "no-haptics",
   "no-pending-count",
+  "no-telemetry",
   "no-profile-themes",
   "no-reply-mention",
+  "notification-volume",
   "permissions-viewer",
   "quick-delete",
   "platform-indicators",
@@ -71,6 +76,7 @@ members  = [
   "custom-folder-icons",
   "questify",
   "voice-message",
+  "voice-indicator",
 ]
 resolver = "3"
 

@@ -35,6 +35,7 @@ const VK_LCONTROL: i32 = 0xA2;
 const VK_RCONTROL: i32 = 0xA3;
 const VK_LMENU: i32 = 0xA4;
 const VK_RMENU: i32 = 0xA5;
+const VK_F1: usize = 0x70;
 
 static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -90,8 +91,13 @@ unsafe extern "system" fn key_hook(code: i32, wparam: usize, lparam: isize) -> i
    unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
 }
 
-/// Whether a key press is Sunbird's: `Ctrl+Shift+X`, or a plugin's shortcut.
+/// Whether a key press is Sunbird's: `Ctrl+Shift+X`, a plugin's shortcut, or F1
+/// while the `no-f1` tweak holds it.
 fn take_key(wparam: usize, lparam: isize) -> bool {
+   // Repeats too, or holding F1 reaches Discord after the first press.
+   if wparam == VK_F1 && crate::f1_taken() {
+      return true;
+   }
    let repeat = (lparam & 0x4000_0000) != 0;
    // Virtual key codes for letters and digits are their ASCII.
    let Ok(key) = u8::try_from(wparam) else {

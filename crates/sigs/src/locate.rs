@@ -48,6 +48,8 @@ pub mod media_viewer;
 #[cfg(desktop_locators)]
 pub mod message;
 #[cfg(desktop_locators)]
+pub mod message_fade;
+#[cfg(desktop_locators)]
 pub mod modal;
 pub mod menu;
 #[cfg(desktop_locators)]
@@ -70,6 +72,8 @@ pub mod selectable;
 pub mod server_tooltip;
 #[cfg(desktop_locators)]
 pub mod settings;
+#[cfg(desktop_locators)]
+pub mod sounds;
 pub mod spotify;
 pub mod staff;
 #[cfg(desktop_locators)]
@@ -78,6 +82,8 @@ pub mod sticker;
 pub mod svg;
 #[cfg(desktop_locators)]
 pub mod stream;
+#[cfg(desktop_locators)]
+pub mod user_link;
 #[cfg(desktop_locators)]
 pub mod user_panel;
 #[cfg(desktop_locators)]
@@ -255,6 +261,16 @@ impl std::fmt::Display for Frame {
          Self::Stack => f.write_str("rsp"),
       }
    }
+}
+
+/// Where the type name of Mana's hosted `path` (`modal::Modal`) lies. Discord
+/// renamed the hosted components' crate from `mana_html` to `leyline`.
+#[cfg(desktop_locators)]
+pub(crate) fn hosted_type(ix: &Index<'_>, path: &str) -> Vec<usize> {
+   ["mana_html", "leyline"]
+      .into_iter()
+      .flat_map(|krate| ix.text(format!("{krate}::hosted::{path}").as_bytes()))
+      .collect()
 }
 
 /// `(base, offset, size)` of an x86 `and [base + offset], 0`, which clears
@@ -491,6 +507,11 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| access_gate(ix).map(|func| format!("{func:?}")),
    },
+   Locator {
+      name:     "access evaluator",
+      families: MOBILE,
+      run:      |ix| mobile::access_evaluator(ix).map(|func| format!("{func:#x}")),
+   },
    #[cfg(desktop_locators)]
    Locator {
       name:     "build expiry",
@@ -615,6 +636,12 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "unloaded user check",
+      families: DESKTOP,
+      run:      |ix| user_link::open_unloaded_users(ix).map(|patch| format!("{patch:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "quick reaction take",
       families: DESKTOP,
       run:      |ix| reactions::quick_reaction_take(ix).map(|at| format!("{at:#x}")),
@@ -660,6 +687,19 @@ pub const LOCATORS: &[Locator] = &[
       name:     "message context menu",
       families: DESKTOP,
       run:      |ix| menu::message_context_menu(ix).map(|menu| format!("{menu:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "target context menus",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            Ok("arm64 not supported yet".to_owned())
+         } else {
+            let item = menu::message_context_menu(ix)?.layout.size;
+            menu::target_menus(ix, item).map(|menus| format!("{menus:x?}"))
+         }
+      },
    },
    Locator {
       name:     "menu submenu",
@@ -710,8 +750,14 @@ pub const LOCATORS: &[Locator] = &[
       name:     "emoji check",
       families: ALL,
       run:      |ix| {
-         emoji_check(ix)
-            .map(|check| format!("{:#x}, intention +{:#x}", check.func, check.intention))
+         emoji_check(ix).map(|check| {
+            let line = format!("{:#x}, intention +{:#x}", check.func, check.intention);
+            if (check.context, check.args) == (1, 2) {
+               line
+            } else {
+               format!("{line}, context arg {}, {} args", check.context, check.args)
+            }
+         })
       },
    },
    #[cfg(desktop_locators)]
@@ -788,6 +834,18 @@ pub const LOCATORS: &[Locator] = &[
             Ok(wheel::X86_ONLY.to_owned())
          } else {
             wheel::wheel(ix).map(|found| format!("{found:x?}"))
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "message fade",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            Ok("arm64 not supported yet".to_owned())
+         } else {
+            message_fade::message_fade(ix).map(|found| format!("{found:x?}"))
          }
       },
    },
@@ -1105,6 +1163,16 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "sound volume",
+      families: DESKTOP,
+      run:      |ix| {
+         sounds::play(ix)
+            .and_then(|play| hookable(ix, play))
+            .map(|play| format!("play {play}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "call idle",
       families: DESKTOP,
       run:      |ix| {
@@ -1143,7 +1211,7 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          let found = counts::pending_counts(ix)?;
-         hookable(ix, counts::home_count(ix, found.friend_requests)?.func)
+         hookable(ix, counts::home_count(ix, &found)?.func)
       },
    },
    #[cfg(desktop_locators)]
@@ -1152,7 +1220,7 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          let found = counts::pending_counts(ix)?;
-         hookable(ix, counts::home_badge(ix, found.friend_requests)?.func)
+         hookable(ix, counts::home_badge(ix, &found)?.func)
       },
    },
    #[cfg(desktop_locators)]
@@ -2022,12 +2090,17 @@ pub fn media_fetch<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
 }
 
 /// `getEmojiUnavailableReason(&Emoji, &EmojiContext)`, a leaf that answers 3
-/// for profiles before anything else.
+/// for profiles before anything else, or the function Windows 2.0.3 inlines
+/// it into.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct EmojiCheck {
    pub func:      usize,
    /// `EmojiContext.intention`, 3 (`CHAT`) for the message box.
    pub intention: usize,
+   /// The argument holding the context.
+   pub context:   usize,
+   /// The integer arguments `func` reads, which a detour forwards.
+   pub args:      usize,
 }
 
 /// Every build opens it `intention = ctx.intention; if intention | 2 == 14
@@ -2058,7 +2131,13 @@ pub fn emoji_check(ix: &Index<'_>) -> Found<EmojiCheck> {
             && ops.clone().any(|op| op == Op::Ret)
             && ops.clone().any(|op| matches!(op, Op::Branch(_)))
       });
-   let func = checks.one("emoji check")?;
+   let func = match checks.one("emoji check") {
+      Ok(func) => func,
+      #[cfg(desktop_locators)]
+      Err(err) => return inlined_emoji_check(ix).map_err(|_| err),
+      #[cfg(not(desktop_locators))]
+      Err(err) => return Err(err),
+   };
    let head = func.head(FRAME + 1);
    let Some(Op::Load { offset, .. }) = head.get(x86_frame(ix, &head)).map(|step| step.op) else {
       return Err(format!("emoji check at {func:?} reads no context byte"));
@@ -2067,6 +2146,80 @@ pub fn emoji_check(ix: &Index<'_>) -> Found<EmojiCheck> {
       func:      func.start,
       intention: usize::try_from(offset)
          .map_err(|_| format!("emoji check at {func:?} reads a negative offset"))?,
+      context:   1,
+      args:      2,
+   })
+}
+
+/// The caller the check is inlined into on Windows since 2.0.3, which the
+/// emoji autocomplete calls: its `intention | 2 == 14` test reads the byte off
+/// one of its arguments, which [`EmojiCheck::context`] names.
+#[cfg(desktop_locators)]
+fn inlined_emoji_check(ix: &Index<'_>) -> Found<EmojiCheck> {
+   /// The most steps between the intention read, its compare with 14 and the
+   /// 3 it answers.
+   const NEAR: usize = 6;
+   /// The most arguments [`EmojiCheck::args`] can name, which detours forward.
+   const MOST: usize = 8;
+   let mut callees = ix
+      .source("expressions/src/autocomplete.rs")
+      .iter()
+      .flat_map(Func::calls)
+      .collect::<Vec<_>>();
+   callees.sort_unstable();
+   callees.dedup();
+   let found = callees
+      .into_iter()
+      .filter_map(|callee| ix.func(callee).ok())
+      .filter_map(|func| {
+         let steps = func.steps();
+         let test = steps.iter().position(|step| matches!(step.op, Op::Cmp { value: 14, .. }))?;
+         let (offset, base, at) = (test.saturating_sub(NEAR)..test).rev().find_map(|at| {
+               match steps[at].op {
+                  Op::Load {
+                     base,
+                     offset,
+                     size: 1,
+                     ..
+                  } => Some((offset, base, at)),
+                  _ => None,
+               }
+            })?;
+         // x86 loads the 3 before the compare, arm64 after its branch.
+         steps[at..steps.len().min(test + NEAR)]
+            .iter()
+            .any(|step| matches!(step.op, Op::Imm { value: 3, .. }))
+            .then_some((func, offset, base, at))
+      })
+      .collect::<Vec<_>>();
+   let [(func, offset, base, at)] = found[..] else {
+      return Err(format!("inlined emoji check matched {} times", found.len()));
+   };
+   let steps = func.steps();
+   let context = (0..MOST)
+      .find(|&index| {
+         ix.isa.arg(index).is_some_and(|arg| {
+            let mut held = false;
+            crate::index::flow::follow(ix.isa, &steps[..=at], arg, |step, holds| {
+               if step.at == steps[at].at {
+                  held = holds(base);
+               }
+            });
+            held
+         })
+      })
+      .ok_or_else(|| format!("the inlined emoji check at {func:?} reads no argument"))?;
+   let registers = (0..MOST).take_while(|&n| ix.isa.arg(n).is_some()).count();
+   let args = stack_arity(ix, &func).unwrap_or(registers);
+   if args > MOST {
+      return Err(format!("the inlined emoji check at {func:?} takes {args} arguments"));
+   }
+   Ok(EmojiCheck {
+      func: func.start,
+      intention: usize::try_from(offset)
+         .map_err(|_| format!("emoji check at {func:?} reads a negative offset"))?,
+      context,
+      args,
    })
 }
 

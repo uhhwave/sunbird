@@ -34,9 +34,9 @@ A rebase rewrites the commit, so a signed commit that Gerrit rebases lands unsig
 
 ## CI
 
-The `sunbird-ci` bot sets Verified. It pushes each change's current patchset to [sunbird-tools/sunbird-ci](https://github.com/sunbird-tools/sunbird-ci) as `review/<change>/<patchset>`, where `ci.yml` runs without the repository's secrets, and votes once `Required Checks` finishes.
+Gerrit pushes each change's current patchset to this repository as `review/<change>/<patchset>`, where `ci.yml` runs with read access and no secrets, and votes Verified once `Required Checks` finishes. The Checks tab on the change links each run.
 
-CI runs on its own for changes owned by a `ci-trusted` member. For anyone else, it starts after a `ci-trusted` member gives the current patchset Code-Review +1, and a new patchset with different code needs that +1 again. Patchsets that touch `.github/` get a CI link but no vote, because they can rewrite their own checks, so a maintainer sets Verified by hand.
+CI runs on its own for patchsets that a `ci-trusted` member uploads. For anyone else, it starts after a `ci-trusted` member gives the current patchset Code-Review +1, and a new patchset with different code needs that +1 again. A patchset from outside `ci-trusted` that touches `.github/` does not run at all, because it could rewrite the workflows, so a maintainer reviews it and sets Verified by hand.
 
 ## Before uploading
 

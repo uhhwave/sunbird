@@ -211,7 +211,7 @@ impl DesktopHost for Host {
 
    fn pick_path(kind: &str) -> Option<PathBuf> {
       let (title, filter) = match kind {
-         "js" => ("Install Sunbird Plugin (.js)", "JavaScript Plugins | *.js"),
+         "js" => ("Install Sunbird Plugin (.js, .wasm)", "Sunbird Plugins | *.js *.wasm"),
          "audio" => (
             "Choose an audio file",
             "Audio Files | *.ogg *.opus *.mp3 *.wav *.flac *.m4a *.aac",
@@ -223,7 +223,7 @@ impl DesktopHost for Host {
          _ => ("Choose a file", "All Files | *"),
       };
       let kdialog_filter = match kind {
-         "js" => "*.js|JavaScript Plugins",
+         "js" => "*.js *.wasm|Sunbird Plugins",
          "audio" => "*.ogg *.opus *.mp3 *.wav *.flac *.m4a *.aac|Audio Files",
          "image" => "*.png *.jpg *.jpeg *.gif *.webp|Images",
          _ => "*|All Files",

@@ -89,6 +89,8 @@ type SidebarFn = unsafe extern "C" fn(
    cx: *mut c_void,
 ) -> *mut RawAnyElement;
 
+const SIDEBAR_ARGS: usize = 5;
+
 /// `fn(&mut HostState, &mut Context)`. Its result, if any, passes through.
 type PageChangedFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize;
 
@@ -660,6 +662,10 @@ fn hook_unselect(
    let Some(_) = found(ix.hookable(rows.sidebar)) else {
       return false;
    };
+   if let Some(args) = rows.sidebar_args.filter(|&args| args > SIDEBAR_ARGS) {
+      log::warn!("desktop settings: the sidebar takes {args} arguments");
+      return false;
+   }
    if !hook_selected(image, ix, rows) {
       return false;
    }
