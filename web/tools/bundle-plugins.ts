@@ -1,8 +1,10 @@
 // Bundles plugins/*/src/index.ts into web/plugins/<name>.js (esbuild IIFE, es2023, opened by the `// @` lines
 // written from plugins/<name>/manifest.ts), builds the Rust plugins into web/plugins/<name>.wasm, and lists
-// both in web/plugins/index.json for the site.
+// both in web/plugins/index.json for the site. It also fetches the plugins web/external.json pins (built in
+// other repos) into web/plugins and lists them the same way.
 // usage: node web/tools/bundle-plugins.ts   (esbuild on PATH, or ESBUILD=path/to/esbuild)
 //        node web/tools/bundle-plugins.ts --out <dir> [name...]   bundles only, unlisted ones too, for dev builds
+//                                                                  (external plugins only when named)
 // The bundles are not committed: CI runs this for the `site` release that sunbird-tools/site deploys.
 // It also writes web/version.json, what the site ships, for the runtime's update check (crates/runtime/src/update.rs):
 // the loader's baked version and the CRC-32 of each loader, desktop launcher and plugin bundle.
@@ -10,6 +12,7 @@
 //   libphoenix-{arm64,armv7}.so and libshadowhook_nothing-{arm64,armv7}.so. The site job adds
 //   libphoenix-ios.dylib from the macOS ios workflow.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { crc32 } from 'node:zlib';
@@ -52,7 +55,55 @@ const banner = (manifest: Phoenix.Manifest): string => {
   ].filter((line): line is string => typeof line === 'string').join('\n');
 };
 
+// The `// @` lines of a bundle, read like the runtime's `banner` in crates/runtime/src/lib.rs.
+const bannerManifest = (source: string): Packed['manifest'] => {
+  const fields = new Map<string, string>();
+  for (const line of source.replace(/^\uFEFF/, '').split('\n').map((line) => line.trim()).filter(Boolean)) {
+    if (!line.startsWith('//')) break;
+    const field = line.slice(2).trim().match(/^@([\w-]+)\s*(.*)$/);
+    if (field) fields.set(field[1], field[2]);
+  }
+  return {
+    description: fields.get('description') ?? '',
+    warning: fields.get('warning'),
+    unlisted: fields.has('unlisted'),
+    platform: fields.get('platform')?.split(',').map((target) => target.trim()) as Phoenix.Manifest['platform'],
+  };
+};
+
+// The sunbird:manifest custom section crates/plugin-pack writes, in the component or a core module it nests.
+const wasmManifest = (bytes: Buffer): Packed['manifest'] | undefined => {
+  const leb = (at: number): [number, number] => {
+    let value = 0;
+    for (let shift = 0; ; shift += 7) {
+      const byte = bytes[at++] ?? 0;
+      value += (byte & 0x7f) * 2 ** shift;
+      if (!(byte & 0x80)) return [value, at];
+    }
+  };
+  const scan = (start: number, end: number): Packed['manifest'] | undefined => {
+    // The header's layer field: 1 for a component, 0 for a core module.
+    const component = bytes.readUInt16LE(start + 6) === 1;
+    for (let at = start + 8; at < end;) {
+      const id = bytes[at];
+      const [size, body] = leb(at + 1);
+      at = body + size;
+      if (id === 0) {
+        const [length, name] = leb(body);
+        if (bytes.toString('utf8', name, name + length) === 'sunbird:manifest') {
+          return JSON.parse(bytes.toString('utf8', name + length, at));
+        }
+      } else if (component && (id === 1 || id === 4)) {
+        const found = scan(body, at);
+        if (found) return found;
+      }
+    }
+  };
+  return scan(0, bytes.length);
+};
+
 const index: Listed[] = [];
+const wasm: string[] = [];
 for (const name of readdirSync(`${root}plugins`).sort()) {
   const entry = `${root}plugins/${name}/src/index.ts`;
   if (!existsSync(entry) || (only.length > 0 && !only.includes(name))) continue;
@@ -69,11 +120,38 @@ for (const name of readdirSync(`${root}plugins`).sort()) {
     ...(manifest.warning ? { warning: manifest.warning } : {}),
   });
 }
+// web/external.json pins plugins built in other repos as [{ "name", "url", "sha256" }], each url a released .js
+// bundle or plugin-pack component. They run with the user's session, so a new version lands only through a
+// reviewed change to its pin.
+const externals: { name: string; url: string; sha256: string }[] = JSON.parse(
+  readFileSync(fileURLToPath(new URL('../external.json', import.meta.url)), 'utf8'),
+);
+for (const { name, url, sha256 } of externals) {
+  if (dev && !only.includes(name)) continue;
+  if (existsSync(`${root}plugins/${name}`)) throw new Error(`${name} is in both web/external.json and plugins/`);
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${name}: ${url} answered ${response.status}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  if (hash !== sha256.toLowerCase()) throw new Error(`${name}: ${url} has sha256 ${hash}, web/external.json pins ${sha256}`);
+  const isWasm = bytes.subarray(0, 4).equals(Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+  const manifest = isWasm ? wasmManifest(bytes) : bannerManifest(bytes.toString('utf8'));
+  if (!manifest?.description) throw new Error(`${name}: ${url} has no plugin manifest with a description`);
+  if (manifest.unlisted && !dev) continue;
+  writeFileSync(`${out}${name}.${isWasm ? 'wasm' : 'js'}`, bytes);
+  if (isWasm) wasm.push(name);
+  index.push({
+    name,
+    description: manifest.description,
+    platform: manifest.platform,
+    ...(manifest.warning ? { warning: manifest.warning } : {}),
+    ...(isWasm ? { format: 'wasm' as const } : {}),
+  });
+}
 // Rust plugins (plugins/<name>/Cargo.toml) build to web/plugins/<name>.wasm through plugin-pack.
 const crates = readdirSync(`${root}plugins`)
   .filter((name) => existsSync(`${root}plugins/${name}/Cargo.toml`) && (only.length === 0 || only.includes(name)))
   .sort();
-const wasm: string[] = [];
 if (crates.length > 0) {
   const pack = process.env.PLUGIN_PACK
     ? [process.env.PLUGIN_PACK]
@@ -95,8 +173,8 @@ if (crates.length > 0) {
       format: 'wasm',
     });
   }
-  index.sort((a, b) => a.name.localeCompare(b.name));
 }
+index.sort((a, b) => a.name.localeCompare(b.name));
 if (dev) process.exit(0);
 writeFileSync(`${out}index.json`, JSON.stringify(index, null, 2) + '\n');
 // crates/runtime/src/update.rs marks the version as `phoenix-version:<version>;`. An older loader has none: `0`

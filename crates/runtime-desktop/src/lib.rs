@@ -18,7 +18,7 @@ mod config;
 mod context_menu;
 mod counts;
 mod discord;
-#[cfg(windows)] mod discord_update;
+#[cfg(any(windows, target_os = "linux"))] mod discord_update;
 mod discord_version;
 mod edge_scroll;
 mod double_click;
