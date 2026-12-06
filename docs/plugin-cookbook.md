@@ -26,7 +26,7 @@ A plugin's manifest names the grants it needs. Keep them minimal:
 | `discord_read` | `discord::get`, `observe`, `discord_response` |
 | `discord_write` | `discord_write::send`, request/response interceptors, `command`, `authorize` |
 | `http` | `http::fetch`, images and links from any host |
-| `messages` | `send` hook, emoji/sticker picks, composer text |
+| `messages` | `send` hook, emoji/sticker picks, composer text, `show-local` |
 
 ## 1. Settings
 

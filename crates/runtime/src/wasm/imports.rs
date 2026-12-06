@@ -64,6 +64,7 @@ use crate::{
       RequestAction,
    },
    gateway::Owner,
+   local,
    permissions::{
       Links,
       Permission,
@@ -1001,6 +1002,32 @@ impl messages::Host for Guest {
 
    fn hook_sticker_picks(&mut self, tag: u32) -> wasmtime::Result<Resource<PickHook>> {
       self.hook_picks(Picker::Sticker, tag)
+   }
+
+   fn show_local(
+      &mut self,
+      channel: u64,
+      content: String,
+      author: messages::LocalAuthor,
+      embeds: String,
+   ) -> Result<u64, String> {
+      let embeds = RawValue::from_string(embeds).map_err(|err| format!("embeds: {err}"))?;
+      let app = match author {
+         messages::LocalAuthor::User => None,
+         messages::LocalAuthor::App(name) => Some(name),
+      };
+      let author = app
+         .as_deref()
+         .map_or(local::AuthorKind::CurrentUser, local::AuthorKind::App);
+      let options = local::Options {
+         author,
+         guild_id: None,
+         embeds:   &embeds,
+      };
+      let id = local::add(&channel.to_string(), &content, &options)
+         .ok_or_else(|| "this build has no MESSAGE_CREATE".to_owned())?;
+      id.parse()
+         .map_err(|_| "the local message id is not a snowflake".to_owned())
    }
 }
 

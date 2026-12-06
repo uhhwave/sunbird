@@ -11,7 +11,10 @@ use std::{
    },
 };
 
-use serde::Serialize;
+use serde::{
+   Deserialize,
+   Serialize,
+};
 use serde_json::value::RawValue;
 
 use crate::gateway;
@@ -23,24 +26,24 @@ const EPHEMERAL: u32 = 1 << 6;
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Serialize)]
-struct Author<'a> {
-   id:            &'static str,
-   username:      &'a str,
-   global_name:   &'a str,
-   discriminator: &'static str,
-   avatar:        Option<()>,
+struct Author {
+   id:            String,
+   username:      String,
+   global_name:   Option<String>,
+   discriminator: String,
+   avatar:        Option<String>,
    bot:           bool,
-   public_flags:  u32,
+   public_flags:  u64,
 }
 
 #[derive(Serialize)]
 struct LocalMessage<'a> {
-   id:               &'a str,
-   nonce:            &'a str,
-   channel_id:       &'a str,
+   id:               String,
+   nonce:            String,
+   channel_id:       String,
    #[serde(skip_serializing_if = "Option::is_none")]
-   guild_id:         Option<&'a str>,
-   content:          &'a str,
+   guild_id:         Option<String>,
+   content:          String,
    #[serde(rename = "type")]
    kind:             u32,
    flags:            u32,
@@ -52,9 +55,9 @@ struct LocalMessage<'a> {
    embeds:           &'a RawValue,
    components:       [(); 0],
    pinned:           bool,
-   timestamp:        &'a str,
+   timestamp:        String,
    edited_timestamp: Option<()>,
-   author:           Author<'a>,
+   author:           Author,
 }
 
 #[derive(Serialize)]
@@ -63,16 +66,41 @@ struct Deleted<'a> {
    channel_id: &'a str,
 }
 
+/// Who a local message shows as.
+#[derive(Clone, Copy)]
+pub enum AuthorKind<'a> {
+   App(&'a str),
+   /// The signed-in user, read from the store's `me` row.
+   CurrentUser,
+}
+
 /// Who a local message shows as, and where.
 pub struct Options<'a> {
-   pub author:   &'a str,
+   pub author:   AuthorKind<'a>,
    pub guild_id: Option<&'a str>,
    /// A JSON array of embed objects.
    pub embeds:   &'a RawValue,
 }
 
-/// Shows `content` in `channel_id` as an ephemeral message from `author` and
-/// returns its id. Nothing is sent to Discord.
+/// The `me` row's user, as a message author.
+#[derive(Deserialize)]
+struct Me {
+   id:            serde_json::Value,
+   username:      String,
+   #[serde(default)]
+   global_name:   Option<String>,
+   #[serde(default)]
+   discriminator: Option<String>,
+   #[serde(default)]
+   avatar:        Option<String>,
+   #[serde(default)]
+   bot:           bool,
+   #[serde(default)]
+   public_flags:  u64,
+}
+
+/// Shows `content` in `channel_id` as an ephemeral message from `options.author`
+/// and returns its id. Nothing is sent to Discord.
 #[must_use]
 pub fn add(channel_id: &str, content: &str, options: &Options<'_>) -> Option<String> {
    let event = gateway::event("MESSAGE_CREATE")?;
@@ -83,12 +111,16 @@ pub fn add(channel_id: &str, content: &str, options: &Options<'_>) -> Option<Str
    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed) & 0x3F_FFFF;
    let id = (millis.saturating_sub(DISCORD_EPOCH_MS) << 22 | sequence).to_string();
    let timestamp = iso8601(now.as_secs(), now.subsec_millis());
+   let author = match options.author {
+      AuthorKind::App(name) => app_author(name),
+      AuthorKind::CurrentUser => current_user_author().unwrap_or_else(|| app_author("You")),
+   };
    let message = LocalMessage {
-      id: &id,
-      nonce: &id,
-      channel_id,
-      guild_id: options.guild_id,
-      content,
+      id: id.clone(),
+      nonce: id.clone(),
+      channel_id: channel_id.to_owned(),
+      guild_id: options.guild_id.map(str::to_owned),
+      content: content.to_owned(),
       kind: 0,
       flags: EPHEMERAL,
       tts: false,
@@ -99,21 +131,44 @@ pub fn add(channel_id: &str, content: &str, options: &Options<'_>) -> Option<Str
       embeds: options.embeds,
       components: [],
       pinned: false,
-      timestamp: &timestamp,
+      timestamp,
       edited_timestamp: None,
-      author: Author {
-         id:            "0",
-         username:      options.author,
-         global_name:   options.author,
-         discriminator: "0000",
-         avatar:        None,
-         bot:           true,
-         public_flags:  0,
-      },
+      author,
    };
    let json = serde_json::to_string(&message).expect("a local message serializes");
    gateway::enqueue(event, json);
    Some(id)
+}
+
+fn app_author(name: &str) -> Author {
+   Author {
+      id: "0".to_owned(),
+      username: name.to_owned(),
+      global_name: Some(name.to_owned()),
+      discriminator: "0000".to_owned(),
+      avatar: None,
+      bot: true,
+      public_flags: 0,
+   }
+}
+
+fn current_user_author() -> Option<Author> {
+   let json = crate::state()
+      .and_then(|state| crate::store::current_user_object(&state.files_dir()))?;
+   let me = serde_json::from_str::<Me>(&json).ok()?;
+   let id = match me.id {
+      serde_json::Value::String(text) => text,
+      other => other.as_u64()?.to_string(),
+   };
+   Some(Author {
+      id,
+      username: me.username,
+      global_name: me.global_name,
+      discriminator: me.discriminator.unwrap_or_else(|| "0".to_owned()),
+      avatar: me.avatar,
+      bot: me.bot,
+      public_flags: me.public_flags,
+   })
 }
 
 /// Feeds `message`, a JSON message object, to Phoenix as an edit.

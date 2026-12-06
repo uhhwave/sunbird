@@ -92,7 +92,8 @@ declaration. The shorthand names are `gateway`, `discord`, `http`, `messages` an
 - `rewrite` adds before-Discord hooks and message content edits.
 - `discord` gives REST reads and request/response observation; writes need the SDK's
   `discord_write` grant.
-- `messages` gives send hooks, emoji/sticker picks and composer text.
+- `messages` gives send hooks, emoji/sticker picks, composer text, and `show-local` for messages
+  drawn in chat without sending them.
 - `http` allows arbitrary `fetch` plus images and links off Discord's own hosts.
 - `hooks` is the escape hatch for host modules and the raw view tree, and implies every grant.
 

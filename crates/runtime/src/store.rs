@@ -158,8 +158,29 @@ pub fn meta(database: &Path, key: &str) -> Result<Option<String>, StoreError> {
    Ok(rows.first("v").and_then(Cell::text).map(str::to_owned))
 }
 
-/// The signed-in user, the `id` of the store's `me` row. It is read once per
-/// account database, since a query from a plugin costs 20 to 30 ms on a phone.
+/// The store's `me` row, read once per account database, since a query from a
+/// plugin costs 20 to 30 ms on a phone.
+static ME: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+
+/// The signed-in user's cached object, the store's `me` row.
+#[must_use]
+pub(crate) fn current_user_object(files: &Path) -> Option<String> {
+   let database = database(files).ok()?;
+   let cached = ME
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_ref()
+      .filter(|(path, _)| *path == database)
+      .map(|(_, json)| json.clone());
+   if cached.is_some() {
+      return cached;
+   }
+   let json = meta(&database, "me").ok()??;
+   *ME.lock().unwrap_or_else(PoisonError::into_inner) = Some((database, json.clone()));
+   Some(json)
+}
+
+/// The signed-in user, the `id` of the store's `me` row.
 #[must_use]
 pub fn current_user(files: &Path) -> Option<u64> {
    #[derive(serde::Deserialize)]
@@ -167,23 +188,11 @@ pub fn current_user(files: &Path) -> Option<u64> {
       id: serde_json::Value,
    }
 
-   static KNOWN: Mutex<Option<(PathBuf, u64)>> = Mutex::new(None);
-   let database = database(files).ok()?;
-   let known = KNOWN
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .as_ref()
-      .filter(|(path, _)| *path == database)
-      .map(|&(_, id)| id);
-   if known.is_some() {
-      return known;
+   let json = current_user_object(files)?;
+   match serde_json::from_str::<Me>(&json).ok()?.id {
+      serde_json::Value::String(text) => text.parse().ok(),
+      other => other.as_u64(),
    }
-   let id = match serde_json::from_str::<Me>(&meta(&database, "me").ok()??).ok()?.id {
-      serde_json::Value::String(text) => text.parse().ok()?,
-      other => other.as_u64()?,
-   };
-   *KNOWN.lock().unwrap_or_else(PoisonError::into_inner) = Some((database, id));
-   Some(id)
 }
 
 /// One cached entity, addressed the way Phoenix keys its tables.
