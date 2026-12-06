@@ -399,6 +399,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("composer", || composer::install(&ix));
    feature("composer_buttons", || composer::buttons::install(&image, &ix));
    feature("composer_icons", || composer::install_icons(&image, &ix));
+   feature("composer_counts", || composer::install_counts(&image, &ix));
    feature("gif_picker", || gif_picker::install(&image, &ix));
    feature("user_panel", || user_panel::install(&image, &ix));
    if X86_CODE {
@@ -656,6 +657,29 @@ fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
    }
 }
 
+/// The current channel's saved draft length in UTF-16 code units, for the
+/// character counter's render-time read. One query joins the selected
+/// channel to its draft row, so a keystroke redraw stays cheap.
+pub(crate) fn current_draft_len_utf16() -> Option<usize> {
+   #[derive(serde::Deserialize)]
+   struct Draft {
+      draft: String,
+   }
+
+   let database = phoenix_runtime::state()
+      .and_then(|state| store::database(&state.files_dir()).ok())?;
+   let rows = store::query(
+      &database,
+      "select d.v as v from drafts d, meta m where m.k = 'selected' \
+       and d.k = json_extract(m.v, '$.channel_id') || ':0'",
+      &[],
+   )
+   .ok()?;
+   let raw = rows.first("v")?.text()?;
+   let draft: Draft = serde_json::from_str(raw).ok()?;
+   Some(draft.draft.encode_utf16().count())
+}
+
 impl Platform for Desktop {
    fn send(&self, request: &Request) -> Result<Response, FetchError> {
       fetch::send(request)
@@ -905,7 +929,7 @@ impl Platform for Desktop {
             Hold::QuickReactions(count)
          },
          Tweak::SoundVolume(percent) if percent <= 100 => Hold::SoundVolume(percent),
-         Tweak::QuickReactions(_) | Tweak::SoundVolume(_) => return Err(UiRefusal::Failed),
+         Tweak::CharacterCounter(max, color) if (1..=100_000).contains(&max) => {            Hold::CharacterCounter(max, color)         },         Tweak::QuickReactions(_) | Tweak::SoundVolume(_) | Tweak::CharacterCounter(..) => return Err(UiRefusal::Failed),
          Tweak::NoHaptics | Tweak::WheelLineHeight | Tweak::NoAnimationMessageFade => {
             return Err(UiRefusal::NotOnThisPlatform);
          },

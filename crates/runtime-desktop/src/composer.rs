@@ -9,6 +9,8 @@ use std::sync::{
    PoisonError,
    atomic::{
       AtomicBool,
+      AtomicU32,
+      AtomicUsize,
       Ordering,
    },
 };
@@ -18,8 +20,10 @@ use phoenix_sigs::locate::{
    CodePatch,
    apply_all,
    composer::{
+      composer_counts,
       composer_gift,
       composer_icons,
+      composer_upsell,
    },
 };
 
@@ -28,6 +32,241 @@ use crate::gpui::RawAnyElement;
 static GIFT: OnceLock<CodePatch> = OnceLock::new();
 /// Plugins holding the gift button hidden.
 static HIDERS: Mutex<usize> = Mutex::new(0);
+/// The branch that swaps the Nitro upsell into the character count slot,
+/// patched to take its empty path while a counter is held.
+static UPSELL: OnceLock<CodePatch> = OnceLock::new();
+static UPSELL_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+static COUNTER_ON: AtomicBool = AtomicBool::new(false);
+static COUNTER_MAX: AtomicU32 = AtomicU32::new(2000);
+static COUNTER_COLOR: AtomicBool = AtomicBool::new(true);
+static COUNTER_THREAD: OnceLock<()> = OnceLock::new();
+
+/// Shows the chat input's character counter with `config`, or takes it
+/// down with `None`. The count itself is read from the saved draft when
+/// the bar renders, and a background poll only forces a redraw when that
+/// count moves, so the display catches up to Discord's draft save.
+pub fn set_counter(config: Option<(u32, bool)>) {
+   match config {
+      Some((max, color)) => {
+         COUNTER_MAX.store(max, Ordering::Relaxed);
+         COUNTER_COLOR.store(color, Ordering::Relaxed);
+         let was_on = COUNTER_ON.swap(true, Ordering::AcqRel);
+         apply_upsell_hide(true);
+         if !was_on {
+            invalidate_composers();
+         }
+         if COUNTER_THREAD.set(()).is_ok() {
+            std::thread::spawn(|| {
+               let mut last = 0usize;
+               loop {
+                  if COUNTER_ON.load(Ordering::Acquire) {
+                     let count = crate::current_draft_len_utf16().unwrap_or(0);
+                     if count != last {
+                        last = count;
+                        invalidate_composers();
+                     }
+                  }
+                  std::thread::sleep(std::time::Duration::from_millis(100));
+               }
+            });
+         }
+      },
+      None => {
+         if COUNTER_ON.swap(false, Ordering::AcqRel) {
+            apply_upsell_hide(false);
+            invalidate_composers();
+         }
+      },
+   }
+}
+
+/// The held counter's `(limit, coloured)`, while one is held.
+pub fn counter_snapshot() -> Option<(u32, bool)> {
+   COUNTER_ON.load(Ordering::Acquire).then(|| {
+      (
+         COUNTER_MAX.load(Ordering::Relaxed),
+         COUNTER_COLOR.load(Ordering::Relaxed),
+      )
+   })
+}
+
+/// The composer render generation, bumped by the buttons detour before the
+/// original runs. A live count stamped with the current generation was
+/// captured during this very render.
+static RENDER_GEN: AtomicUsize = AtomicUsize::new(0);
+/// The draft length Discord's count slot computed this render, and the
+/// generation it belongs to. Zero with a matching generation means the
+/// draft is empty.
+static LIVE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static LIVE_GEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Records the draft behind `(ptr, len)` as this render's live count.
+/// Counts UTF-16 units in one byte pass, the way Discord's own length
+/// helper does: every non-continuation byte is one unit, and a four-byte
+/// lead is a surrogate pair.
+fn capture_live(ptr: *const u8, len: usize) {
+   if len > 1_000_000 || (ptr.is_null() && len > 0) || (len > 0 && (ptr as usize) < 0x1_0000) {
+      return;
+   }
+   // SAFETY: the count slot passes its live draft text, valid for the call.
+   let bytes = if len == 0 {
+      &[][..]
+   } else {
+      unsafe { std::slice::from_raw_parts(ptr, len) }
+   };
+   let mut units = 0usize;
+   for &byte in bytes {
+      if byte & 0xC0 != 0x80 {
+         units += 1 + usize::from(byte >= 0xF0);
+      }
+   }
+   LIVE_COUNT.store(units, Ordering::Relaxed);
+   LIVE_GEN.store(RENDER_GEN.load(Ordering::Relaxed), Ordering::Relaxed);
+}
+
+type CountFn = unsafe extern "C" fn(
+   *mut RawAnyElement,
+   *const u8,
+   usize,
+   usize,
+   usize,
+   usize,
+) -> *mut RawAnyElement;
+
+macro_rules! count_detour {
+   ($name:ident, $orig:ident) => {
+      static $orig: OnceLock<CountFn> = OnceLock::new();
+
+      unsafe extern "C" fn $name(
+         out: *mut RawAnyElement,
+         ptr: *const u8,
+         len: usize,
+         limit: usize,
+         a4: usize,
+         a5: usize,
+      ) -> *mut RawAnyElement {
+         let orig = *$orig
+            .get()
+            .expect("the count detour only runs once its ORIG is set");
+         if COUNTER_ON.load(Ordering::Acquire) {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+               capture_live(ptr, len);
+            }));
+         }
+         // SAFETY: forwards the wrapper's own arguments.
+         unsafe { orig(out, ptr, len, limit, a4, a5) }
+      }
+   };
+}
+
+count_detour!(count_detour_0, ORIG_COUNT_0);
+count_detour!(count_detour_1, ORIG_COUNT_1);
+count_detour!(count_detour_2, ORIG_COUNT_2);
+count_detour!(count_detour_3, ORIG_COUNT_3);
+count_detour!(count_detour_4, ORIG_COUNT_4);
+count_detour!(count_detour_5, ORIG_COUNT_5);
+
+/// Hooks the character count wrappers from [`crate::prepare`], so the
+/// counter reads the live draft length Discord computes during the render
+/// instead of waiting for its saved draft. False starts stay unhooked.
+pub fn install_counts(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let starts = match crate::located::get("composer::composer_counts", || {
+      composer_counts(ix)
+   }) {
+      Ok(starts) => starts,
+      Err(err) => {
+         log::warn!("composer counts: {err}, the counter reads the saved draft");
+         return;
+      },
+   };
+   for (slot, start) in starts.iter().take(6).enumerate() {
+      // SAFETY: runs from `prepare` before Discord's threads; each detour
+      // takes the wrapper's six arguments and calls it through its ORIG.
+      let hooked = unsafe {
+         match slot {
+            0 => crate::hook_sret::<CountFn>(
+               image,
+               *start,
+               count_detour_0 as *const () as usize,
+               "composer count",
+            ),
+            1 => crate::hook_sret::<CountFn>(
+               image,
+               *start,
+               count_detour_1 as *const () as usize,
+               "composer count",
+            ),
+            2 => crate::hook_sret::<CountFn>(
+               image,
+               *start,
+               count_detour_2 as *const () as usize,
+               "composer count",
+            ),
+            3 => crate::hook_sret::<CountFn>(
+               image,
+               *start,
+               count_detour_3 as *const () as usize,
+               "composer count",
+            ),
+            4 => crate::hook_sret::<CountFn>(
+               image,
+               *start,
+               count_detour_4 as *const () as usize,
+               "composer count",
+            ),
+            _ => crate::hook_sret::<CountFn>(
+               image,
+               *start,
+               count_detour_5 as *const () as usize,
+               "composer count",
+            ),
+         }
+      };
+      let Some(orig) = hooked else {
+         continue;
+      };
+      match slot {
+         0 => {
+            let _ = ORIG_COUNT_0.set(orig);
+         },
+         1 => {
+            let _ = ORIG_COUNT_1.set(orig);
+         },
+         2 => {
+            let _ = ORIG_COUNT_2.set(orig);
+         },
+         3 => {
+            let _ = ORIG_COUNT_3.set(orig);
+         },
+         4 => {
+            let _ = ORIG_COUNT_4.set(orig);
+         },
+         _ => {
+            let _ = ORIG_COUNT_5.set(orig);
+         },
+      }
+      log::info!("composer count: hooked a count wrapper @ {start:#x}");
+   }
+}
+
+/// Hides Discord's Nitro upsell while a character counter is held, so the
+/// counter has the corner to itself. No-op on a build whose slot branch was
+/// not found.
+fn apply_upsell_hide(hide: bool) {
+   let (Some(patch), Some(state)) = (UPSELL.get(), phoenix_runtime::state()) else {
+      return;
+   };
+   if UPSELL_HIDDEN.swap(hide, Ordering::AcqRel) == hide {
+      return;
+   }
+   // SAFETY: the patch is one whole instruction (an x86 opcode byte or an
+   // arm64 word), so a thread at the branch reads the old or new form whole.
+   if let Err(err) = unsafe { apply_all(&state.image, std::slice::from_ref(patch), hide) } {
+      log::error!("composer upsell: {err}");
+      UPSELL_HIDDEN.store(!hide, Ordering::Release);
+   }
+}
 
 /// Finds the gift button's branch from [`crate::prepare`], while the locator
 /// indexes are built.
@@ -37,6 +276,12 @@ pub fn install(ix: &crate::located::LazyIndex<'_>) {
          let _ = GIFT.set(patch);
       },
       Err(err) => log::warn!("composer gift: {err}, the gift button stays"),
+   }
+   match crate::located::get("composer::composer_upsell", || composer_upsell(ix)) {
+      Ok(patch) => {
+         let _ = UPSELL.set(patch);
+      },
+      Err(err) => log::warn!("composer upsell: {err}, the Nitro upsell stays"),
    }
 }
 
@@ -376,6 +621,10 @@ pub mod buttons {
    type RenderFn = unsafe extern "C" fn(usize, usize, usize, usize, usize) -> RawAnyElement;
 
    static ORIG: OnceLock<RenderFn> = OnceLock::new();
+
+   pub fn ready() -> bool {
+      ORIG.get().is_some()
+   }
 
    /// Adds or replaces the button with `button.id` in `place` and redraws.
    pub fn set(place: Place, button: Button) {
@@ -782,12 +1031,16 @@ pub mod buttons {
       #[cfg(any(x86_desktop, target_os = "macos"))]
       // SAFETY: these are the original arguments in the slots checked by view_notify.
       let previous_view = unsafe { scope_view(a3, a4) };
+      super::RENDER_GEN.fetch_add(1, Ordering::Relaxed);
       // SAFETY: forwards every argument to the render.
       let mut out = unsafe { orig(a0, a1, a2, a3, a4) };
       #[cfg(any(x86_desktop, target_os = "macos"))]
       super::ACTIVE_VIEW.set(previous_view);
       IN_BAR.set(in_bar);
-      let _ = panic::catch_unwind(AssertUnwindSafe(|| decorate(&raw mut out)));
+      let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+         decorate(&raw mut out);
+         append_counter(&raw mut out);
+      }));
       out
    }
 
@@ -859,6 +1112,81 @@ pub mod buttons {
          return;
       }
       write_any(push_div(row, bar), sret);
+   }
+
+   /// Appends the character counter at the chat bar's bottom right,
+   /// while a plugin holds it and the draft is not empty.
+   fn append_counter(sret: *mut RawAnyElement) {
+      let Some((max, colorize)) = super::counter_snapshot() else {
+         return;
+      };
+      // Prefer the live length Discord's count slot computed during this
+      // render (same generation); fall back to the saved draft when the
+      // slot did not run.
+      let count = if super::LIVE_GEN.load(Ordering::Relaxed)
+         == super::RENDER_GEN.load(Ordering::Relaxed)
+      {
+         super::LIVE_COUNT.load(Ordering::Relaxed)
+      } else {
+         crate::current_draft_len_utf16().unwrap_or(0)
+      };
+      if count == 0 {
+         return;
+      }
+      let pal = crate::mana_theme::sunbird_palette();
+      let max64 = u64::from(max);
+      let count64 = count as u64;
+      let color = if !colorize {
+         crate::mana_theme::color_to_hsla(pal.text, None)
+      } else if count64 * 4 < max64 * 3 {
+         crate::mana_theme::color_to_hsla(pal.text_muted, None)
+      } else if count64 * 10 < max64 * 9 {
+         crate::mana_theme::color_to_hsla(phoenix_themes::Color::rgb(0xF5, 0xC5, 0x42), None)
+      } else if count64 < max64 {
+         crate::mana_theme::color_to_hsla(phoenix_themes::Color::rgb(0xE6, 0x7E, 0x22), None)
+      } else {
+         crate::mana_theme::color_to_hsla(phoenix_themes::Color::rgb(0xED, 0x42, 0x45), None)
+      };
+      let label = format!("{count}/{max}");
+      let Some(mut holder) = raw_div() else {
+         return;
+      };
+      style_div(&mut holder, |style| {
+         style.set(style.at.position, 1);
+         style.length(style.at.inset[1], gpui_px(10.0));
+         style.length(style.at.inset[2], gpui_px(6.0));
+         style.length(style.at.font_size, gpui_px(12.0));
+         style.length(style.at.line_height, gpui_px(16.0));
+         style.hsla(style.at.text_color, color);
+      });
+      let Some(mut text) = str_to_any(&label) else {
+         return;
+      };
+      if !push_any(&mut holder, &mut text) {
+         return;
+      }
+      let Some(element) = gpui::div_any(holder) else {
+         return;
+      };
+      let Some(root) = (unsafe { crate::views::root_div(sret) }) else {
+         let Some(mut column) = gpui::v_stack(0.0) else {
+            return;
+         };
+         // SAFETY: the render just wrote the element into `sret`.
+         let mut view = unsafe { ptr::read(sret) };
+         if !push_any(&mut column, &mut view) {
+            // SAFETY: the view was not moved; it goes back where it came from.
+            unsafe { ptr::write(sret, view) };
+            return;
+         }
+         let mut element = element;
+         let _ = push_any(&mut column, &mut element);
+         write_any(column, sret);
+         return;
+      };
+      // SAFETY: `root` is the live chat bar Div behind the element the
+      // render just wrote, and `element` was just built for it.
+      unsafe { crate::views::fill(root, Vec::new(), vec![element], false) };
    }
 
    static PRESS_VTBL: RcFnVtbl = RcFnVtbl {

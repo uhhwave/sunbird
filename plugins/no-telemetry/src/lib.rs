@@ -86,7 +86,7 @@ fn is_badge_event(event: &Value) -> bool {
 /// Drops a science batch, keeping it whole when every event is a badge
 /// event and filtering it down to badge events when they are mixed.
 fn science_verdict(body: &Body, allow_badge: bool) -> RequestVerdict {
-   let Some(mut root) = body.json() else {
+   let Some(root) = body.json() else {
       return RequestVerdict::Drop;
    };
    let (events, bare) = match root.kind() {

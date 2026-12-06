@@ -49,6 +49,7 @@ pub enum Hold {
    OpenUnloadedUsers,
    QuickReactions(u8),
    SoundVolume(u8),
+   CharacterCounter(u32, bool),
    HiddenGift,
    HiddenGif,
    HiddenSticker,
@@ -85,6 +86,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       #[cfg(not(x86_desktop))]
       Hold::NoMessageFade => false,
       Hold::QuickReactions(_) => reactions::ready(),
+      Hold::CharacterCounter(..) => composer::buttons::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
       Hold::HiddenGift => composer::hide_gift(true),
       Hold::HiddenGif => composer::hide_gif(true),
@@ -170,6 +172,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::HiddenCalls
          | Hold::NoF1
          | Hold::SoundVolume(_)
+         | Hold::CharacterCounter(..)
          | Hold::HiddenCount(_)
          | Hold::CallIdleOff(_) => {},
       }
@@ -198,6 +201,13 @@ fn apply(held: &[Held]) {
    }));
    sound_volume::set(held.iter().filter_map(|entry| {
       if let Hold::SoundVolume(percent) = entry.hold { Some(percent) } else { None }
+   }));
+   composer::set_counter(held.iter().rev().find_map(|entry| {
+      if let Hold::CharacterCounter(max, color) = entry.hold {
+         Some((max, color))
+      } else {
+         None
+      }
    }));
    avatar_viewer::unlock(held.iter().any(|entry| entry.hold == Hold::AvatarViewer));
    #[cfg(x86_desktop)]

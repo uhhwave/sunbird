@@ -213,6 +213,13 @@ pub fn sound_volume(percent: u8) -> String {
    format!("sound-volume-{percent}")
 }
 
+/// The `tweaks.take` name that draws a character counter in the chat input
+/// counting against `max`, coloured as the limit nears when `color` is set.
+#[must_use]
+pub fn character_counter(max: u32, color: bool) -> String {
+   format!("character-counter-{max}-{}", if color { 1 } else { 0 })
+}
+
 names! {
    /// API endpoints the host matches by name, for `discord.endpoint.named`.
    Api {

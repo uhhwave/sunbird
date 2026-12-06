@@ -358,7 +358,7 @@ const fn words(element: &RawAnyElement) -> [usize; 4] {
 /// # Safety
 ///
 /// `out` holds a live `AnyElement`.
-unsafe fn root_div(out: *const RawAnyElement) -> Option<*mut u8> {
+pub unsafe fn root_div(out: *const RawAnyElement) -> Option<*mut u8> {
    let (vtable, offset) = div_shape()?;
    // SAFETY: the caller's guarantee.
    let [_, data, held, _] = words(unsafe { &*out });
@@ -378,7 +378,7 @@ unsafe fn root_div(out: *const RawAnyElement) -> Option<*mut u8> {
    clippy::cast_ptr_alignment,
    reason = "a Div's children sit word-aligned in it"
 )]
-unsafe fn fill(root: *mut u8, before: Vec<RawAnyElement>, after: Vec<RawAnyElement>, hidden: bool) {
+pub unsafe fn fill(root: *mut u8, before: Vec<RawAnyElement>, after: Vec<RawAnyElement>, hidden: bool) {
    const INLINE: usize = 2;
    let Some(layout) = gpui::layout() else {
       return;

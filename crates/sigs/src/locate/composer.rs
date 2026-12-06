@@ -87,6 +87,103 @@ pub fn composer_icons(ix: &Index<'_>) -> Found<ComposerIcons> {
    Ok(ComposerIcons { gif, sticker, apps })
 }
 
+/// The character count slot's render wrappers: the small callers of the
+/// builder that loads the "{count} characters remaining" text.
+///
+/// Each wrapper takes the draft as a `(ptr, len)` pair plus the limit, so a
+/// hook at its entry sees the live text on every composer render, ahead of
+/// Discord's saved-draft write. The builders themselves are large and take
+/// a remaining count instead, so only small callers qualify. Returns
+/// wrapper starts smallest first.
+pub fn composer_counts(ix: &Index<'_>) -> Found<Vec<usize>> {
+   /// Wrappers forward to the builder in a few dozen instructions; the
+   /// builders are thousands of bytes.
+   const WRAPPER_MAX: usize = 1024;
+   let builders = ix.literal(b"{count} characters remaining");
+   let mut wrappers = builders
+      .callers()
+      .iter()
+      .filter(|func| func.size() < WRAPPER_MAX)
+      .map(|func| (func.size(), func.start))
+      .collect::<Vec<_>>();
+   wrappers.sort_unstable();
+   wrappers.dedup();
+   if wrappers.is_empty() {
+      return Err("no character count wrappers found".to_owned());
+   }
+   Ok(wrappers.into_iter().map(|(_, start)| start).collect())
+}
+
+/// The branch that swaps the Nitro upsell into the character count slot,
+/// and the patch taking its empty path unconditionally.
+///
+/// The slot renderer is the one caller of both upsell builders: the pill
+/// that loads `char-count-upsell-icon` and the inline one that loads the
+/// "Send longer messages" text. It tests a show flag byte in place, and
+/// the branch it guards lands on the block that copies the 0x88-byte empty
+/// element into the return slot, which is the path taken for premium
+/// accounts. On x86 the branch is a `je rel8`, patched by its opcode byte
+/// alone; on arm64 it is a `cbz` or `cbnz`, patched to a `b` with the same
+/// displacement.
+pub fn composer_upsell(ix: &Index<'_>) -> Found<CodePatch> {
+   /// Bytes in the empty element the slot copies when its flag is off.
+   const EMPTY: u64 = 0x88;
+   let small = ix.literal(b"char-count-upsell-icon");
+   let big = ix.literal(b"Send longer messages with [Discord Nitro!]");
+   let wrapper = small
+      .callers()
+      .and(&big.callers())
+      .one("composer upsell slot")?;
+   let steps = wrapper.steps();
+   let (site, target) = steps
+      .windows(2)
+      .find_map(|pair| {
+         let (test, branch) = (pair[0].op, pair[1].op);
+         if !matches!(test, Op::CmpMem { size: 1, value: 0, .. }) {
+            return None;
+         }
+         let Op::Branch(target) = branch else {
+            return None;
+         };
+         let at = steps.iter().position(|step| step.at == target)?;
+         matches!(steps[at].op, Op::Imm { value: EMPTY, .. })
+            .then_some((pair[1].at, target))
+      })
+      .ok_or("composer upsell slot tests no show flag")?;
+   if let Isa::X86_64 { .. } = ix.isa {
+      let step = steps
+         .iter()
+         .find(|step| step.at == site)
+         .ok_or("composer upsell branch not decoded")?;
+      if step.len != 2 || ix.image.read(site, 2).is_none_or(|bytes| bytes[0] != 0x74) {
+         return Err(format!("the upsell branch at {site:#x} is no je rel8"));
+      }
+      return CodePatch::at(ix, site, &[0xEB]);
+   }
+   if ix.isa == Isa::Aarch64 {
+      let bytes = ix
+         .image
+         .read(site, 4)
+         .ok_or_else(|| format!("the upsell branch at {site:#x} is unmapped"))?;
+      let word = u32::from_le_bytes(bytes.try_into().expect("four bytes read"));
+      if word & 0x7F00_0000 != 0x3400_0000 {
+         return Err(format!("the upsell branch at {site:#x} is no cbz"));
+      }
+      let delta = target.cast_signed() - site.cast_signed();
+      if delta % 4 != 0 || !(-(1 << 27)..(1 << 27)).contains(&delta) {
+         return Err(format!("upsell branch at {site:#x} out of B range"));
+      }
+      #[expect(
+         clippy::cast_possible_truncation,
+         clippy::cast_sign_loss,
+         reason = "checked 26-bit signed word offset"
+      )]
+      let jump = 0x1400_0000 | (((delta >> 2) as u32) & 0x03FF_FFFF);
+      return CodePatch::at(ix, site, &jump.to_le_bytes());
+   }
+   Err(format!("the upsell branch at {site:#x} has no patch form here"))
+}
+
 /// The branch that leaves the composer's Nitro gift button out, and the
 /// patch jumping there unconditionally.
 ///

@@ -581,6 +581,18 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "composer upsell",
+      families: DESKTOP,
+      run:      |ix| composer::composer_upsell(ix).map(|patch| format!("{patch:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "composer counts",
+      families: DESKTOP,
+      run:      |ix| composer::composer_counts(ix).map(|starts| format!("{starts:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "native text fields",
       families: DESKTOP,
       run:      |ix| {

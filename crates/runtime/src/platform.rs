@@ -147,12 +147,16 @@ pub enum Tweak {
    QuickReactions(u8),
    /// Discord's own sounds play at this percentage of their volume.
    SoundVolume(u8),
+   /// The chat input shows a character counter against this limit, coloured
+   /// as it nears when the flag is set.
+   CharacterCounter(u32, bool),
 }
 
 /// The name of [`Tweak::QuickReactions`] before its count, like
 /// `quick-reactions-5`.
 const QUICK_REACTIONS: &str = "quick-reactions-";
 const SOUND_VOLUME: &str = "sound-volume-";
+const CHARACTER_COUNTER: &str = "character-counter-";
 
 /// The names wasm plugins take tweaks by, in `tweaks.take`.
 impl FromStr for Tweak {
@@ -178,6 +182,18 @@ impl FromStr for Tweak {
          "wheel-line-height" => Self::WheelLineHeight,
          "no-animation-message-fade" => Self::NoAnimationMessageFade,
          _ => {
+            if let Some(rest) = name.strip_prefix(CHARACTER_COUNTER) {
+               let (max, color) = rest.rsplit_once('-').ok_or(())?;
+               let color = match color {
+                  "1" => true,
+                  "0" => false,
+                  _ => return Err(()),
+               };
+               return max
+                  .parse()
+                  .map(|max| Self::CharacterCounter(max, color))
+                  .map_err(drop);
+            }
             if let Some(percent) = name.strip_prefix(SOUND_VOLUME) {
                return percent.parse().map(Self::SoundVolume).map_err(drop);
             }
