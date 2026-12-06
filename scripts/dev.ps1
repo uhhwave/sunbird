@@ -27,6 +27,7 @@ param(
    [switch]$Release,
    [switch]$Ship,
    [switch]$SkipBuild,
+   [switch]$SkipPlugins,
    [switch]$NoInstall,
    [switch]$Install,
    [switch]$NoLaunch,
@@ -247,14 +248,16 @@ if ($Desktop) {
          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       }
 
-      $env:ESBUILD = Find-Esbuild
-      node web/tools/bundle-plugins.ts
-      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      $pluginDir = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\sunbird\plugins"
-      New-Item -ItemType Directory -Force $pluginDir | Out-Null
-      (Get-Content (Join-Path $RepoRoot "web\plugins\index.json") -Raw | ConvertFrom-Json) |
-         Where-Object { $_.name -ne "example" } |
-         ForEach-Object { Copy-Item (Resolve-Path (Join-Path $RepoRoot "web\plugins\$($_.name).*") | Where-Object { $_.Path -match '\.(js|wasm)$' }) $pluginDir -Force }
+      if (-not $SkipPlugins) {
+         $env:ESBUILD = Find-Esbuild
+         node web/tools/bundle-plugins.ts
+         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+         $pluginDir = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\sunbird\plugins"
+         New-Item -ItemType Directory -Force $pluginDir | Out-Null
+         (Get-Content (Join-Path $RepoRoot "web\plugins\index.json") -Raw | ConvertFrom-Json) |
+            Where-Object { $_.name -ne "example" } |
+            ForEach-Object { Copy-Item (Resolve-Path (Join-Path $RepoRoot "web\plugins\$($_.name).*") | Where-Object { $_.Path -match '\.(js|wasm)$' }) $pluginDir -Force }
+      }
 
       if ($Install) {
          & (Join-Path $PSScriptRoot "install-desktop.ps1") -Profile $profileName
