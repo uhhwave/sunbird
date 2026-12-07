@@ -48,7 +48,7 @@ page.
 | CustomIdle | Vencord `customIdle` | partial | `plugins/custom-idle`, wasm, desktop only. Polls the host's input idle time and sets the account status through the settings endpoint. Discord's native timer still runs underneath, so timeouts above ten minutes change nothing, 0 cannot disable native idle, and activity can still bring you online underneath a remain-idle setting. |
 | KeepEverything | Equicord `keepEverything` | ported | `plugins/keep-everything`, wasm, drops delete events locally so received messages stay visible on this client |
 | ForceDownload | Vencord `forceDownload` | ported | `plugins/force-download`, wasm, message action that opens or copies attachment links with the download flag |
-| MessageLinkEmbeds | Equicord `messageLinkEmbeds` | ported | `plugins/message-link-embeds`, wasm, fetches linked messages and enqueues them as embeds on the posting message |
+| MessageLinkEmbeds | Equicord `messageLinkEmbeds` | ported | `plugins/message-link-embeds`, wasm, draws linked messages as custom cards under the posting message |
 | MessageLoggerEnhanced | Equicord `messageLoggerEnhanced` | ported | `plugins/message-logger-enhanced`, wasm, deleted and edited messages kept with cards, tint, and a local-remove action; replaces the external message-logger when enabled |
 
 ## Skipped

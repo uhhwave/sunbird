@@ -115,6 +115,15 @@ Changes land through Gerrit at https://review.sunbird.tools, which replicates `m
 - Plugins can share JSON services across both engines: `phoenix.provide`/`require` in JS and `sunbird::plugin::services` in wasm. Declare `requires` in a TypeScript manifest so a provider is evaluated first. Services disappear with their owner on unload.
 - A missing grant usually means a compile error from the macro or a runtime error naming the permission. Secrets must be `secret` settings; the JS redactor registers those values, and wasm settings now do too. Never send account-mutating requests or inject fake messages while testing.
 
+## Fork notes: message cards and deletes
+
+- Message cards (`ui.add-message-card`, `card-handler.render-card`) draw a plugin's component tree under (or above) a message. The handler is synchronous and must answer from cache; fetch in `gateway_event`, cache by message id, then `message-card.invalidate`. WIT types cannot recurse, so cards travel as a flat pre-order `list<card-item>` with depths. Container style (padding, background, border, radius, max-width) is per row/column.
+- Card images need the live GPUI App: desktop builds call `image_any` inside `gpui::with_app(render.app)`. Without it, images silently vanish (text still draws). Media without width/height is skipped by the host conversion.
+- `GET /channels/{id}/messages/{message}` is bot-only (Discord error 20002). Fetch a linked message through the list endpoint instead: `/channels/{id}/messages?limit=1&around={message}` and pick the matching id.
+- Deleting your own message removes its row before the gateway echo arrives, and on the pinned build the menu path never reaches the located optimistic-delete functions, so `check_optimistic_delete` cannot save it. `message-logger-enhanced` therefore caches each message's raw JSON and resurrects own rows with a fabricated `MESSAGE_CREATE` enqueue when its kept delete echoes back.
+- Gateway rewrite hooks run in registration order and the first `Drop` wins: `keep-everything` silently starves every other MESSAGE_DELETE interceptor behind it. Only one delete-keeper should be enabled.
+- The debug shell answers only in the dev-injected instance. A Discord started from the installed shortcut runs older code with no shell at `127.0.0.1:4242`; check the process start time before debugging a "plugin not firing" report.
+
 ## Replies
 
 - Verdict first: open with the answer, outcome, blocker, or side-effect boundary (`done locally, nothing committed or pushed`). Never open with greetings, validation, or process narration.

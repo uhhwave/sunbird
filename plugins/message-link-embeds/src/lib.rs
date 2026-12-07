@@ -37,8 +37,23 @@ enum Hook {
 const MAX_LINKS: usize = 3;
 /// How much of the linked message's text a card carries.
 const BODY_MAX: usize = 500;
-/// The widest a preview picture draws, in pixels.
-const IMAGE_MAX_WIDTH: u32 = 288;
+/// The default widest a preview picture draws, in pixels.
+const IMAGE_MAX_WIDTH: u32 = 192;
+
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "scale",
+      title = "Card size",
+      description = "Scales link cards and their pictures, from 0.4 to 2",
+      default = 1.0
+   )]
+   scale: f64,
+}
+
+fn scale() -> f64 {
+   Options::load().scale.clamp(0.4, 2.0)
+}
 
 /// A Discord message link found in `text`: its guild, channel, message
 /// and the text as written.
@@ -178,20 +193,20 @@ fn container(gap: Space, align: Align, style: CardStyle) -> CardContainer {
 }
 
 /// The card's own chrome: a translucent raised box capped at chat width.
-fn card_style() -> CardStyle {
+fn card_style(scale: f64) -> CardStyle {
    CardStyle {
-      padding: 10,
+      padding: (10.0 * scale).round() as u32,
       background: Some(0xB22B_2D31),
       border_color: Some(0xFF3F_4147),
       border_width: 1,
       radius: 10,
-      max_width: Some(360),
+      max_width: Some((256.0 * scale).round() as u32),
    }
 }
 
 /// The card for `target`: author and channel up top, their text, then
 /// their picture, as a flat pre-order item list.
-fn card_for(target: &Value, channel: Option<&str>) -> Option<Vec<CardItem>> {
+fn card_for(target: &Value, channel: Option<&str>, scale: f64) -> Option<Vec<CardItem>> {
    let author = target.get("author");
    let name = author
       .as_ref()
@@ -205,7 +220,7 @@ fn card_for(target: &Value, channel: Option<&str>) -> Option<Vec<CardItem>> {
    }
    let mut items = vec![CardItem {
       depth: 0,
-      node: CardLeaf::Column(container(Space::Sm, Align::Start, card_style())),
+      node: CardLeaf::Column(container(Space::Sm, Align::Start, card_style(scale))),
    }];
    items.push(CardItem {
       depth: 1,
@@ -254,10 +269,11 @@ fn card_for(target: &Value, channel: Option<&str>) -> Option<Vec<CardItem>> {
       });
    }
    if let Some((url, width, height)) = image {
-      let (width, height) = if width > IMAGE_MAX_WIDTH {
+      let cap = (f64::from(IMAGE_MAX_WIDTH) * scale).round() as u32;
+      let (width, height) = if width > cap {
          (
-            IMAGE_MAX_WIDTH,
-            (u64::from(height) * u64::from(IMAGE_MAX_WIDTH) / u64::from(width)) as u32,
+            cap,
+            (u64::from(height) * u64::from(cap) / u64::from(width)) as u32,
          )
       } else {
          (width, height)
@@ -285,8 +301,9 @@ struct MessageLinkEmbeds;
 /// endpoint is bot-only.
 #[sunbird_sdk::plugin(
    tags: Hook,
+   settings: Options,
    grants: [gateway, rewrite, discord_read],
-   description: "Quotes linked Discord messages inline",
+   description: "Draws linked Discord messages as cards under the posting message",
    version: "0.1.0",
    author: "uhhwave, port of Equicord MessageLinkEmbeds",
    badge: "Port",
@@ -355,7 +372,7 @@ impl Plugin for MessageLinkEmbeds {
             continue;
          };
          let channel_name = channel_name(&link).await;
-         if let Some(card) = card_for(&target, channel_name.as_deref()) {
+         if let Some(card) = card_for(&target, channel_name.as_deref(), scale()) {
             cards.push(card);
          }
       }
@@ -365,7 +382,7 @@ impl Plugin for MessageLinkEmbeds {
       // Sibling cards stack under one root column, divided between them.
       let mut items = vec![CardItem {
          depth: 0,
-         node: CardLeaf::Column(container(Space::Sm, Align::Start, card_style())),
+         node: CardLeaf::Column(container(Space::Sm, Align::Start, card_style(scale()))),
       }];
       for (index, card) in cards.into_iter().enumerate() {
          if index > 0 {

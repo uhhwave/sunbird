@@ -120,6 +120,17 @@ struct Options {
       default = 30.0
    )]
    days_to_keep: f64,
+   #[setting(
+      key = "scale",
+      title = "Card size",
+      description = "Scales logger cards and their pictures, from 0.4 to 2",
+      default = 1.0
+   )]
+   scale: f64,
+}
+
+fn scale() -> f64 {
+   Options::load().scale.clamp(0.4, 2.0)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
@@ -138,7 +149,7 @@ const YELLOW: u32 = 0xFFFE_E75C;
 const STORE_KEY: &str = "deleted";
 const SNAPSHOT_MAX: usize = 2000;
 const DELETED_MAX: usize = 500;
-const IMAGE_MAX_WIDTH: u32 = 240;
+const IMAGE_MAX_WIDTH: u32 = 192;
 
 #[derive(Clone)]
 struct Snapshot {
@@ -262,14 +273,14 @@ fn container(gap: Space, align: Align, style: CardStyle) -> sunbird::plugin::ui:
    }
 }
 
-fn box_style(background: u32, border: u32) -> CardStyle {
+fn box_style(background: u32, border: u32, scale: f64) -> CardStyle {
    CardStyle {
-      padding: 10,
+      padding: (10.0 * scale).round() as u32,
       background: Some(background),
       border_color: Some(border),
       border_width: 1,
       radius: 8,
-      max_width: Some(320),
+      max_width: Some((256.0 * scale).round() as u32),
    }
 }
 
@@ -277,20 +288,25 @@ fn clock(ms: u64) -> String {
    format!("{:02}:{:02}", (ms / 3_600_000) % 24, (ms / 60_000) % 60)
 }
 
-fn scaled(width: u32, height: u32) -> (u32, u32) {
-   if width > IMAGE_MAX_WIDTH {
+fn scaled(width: u32, height: u32, cap: u32) -> (u32, u32) {
+   if width > cap {
       (
-         IMAGE_MAX_WIDTH,
-         (u64::from(height) * u64::from(IMAGE_MAX_WIDTH) / u64::from(width)) as u32,
+         cap,
+         (u64::from(height) * u64::from(cap) / u64::from(width)) as u32,
       )
    } else {
       (width, height)
    }
 }
 
-fn image_items(items: &mut Vec<CardItem>, attachments: &[KeptAttachment], depth: u32) {
+fn image_items(
+   items: &mut Vec<CardItem>,
+   attachments: &[KeptAttachment],
+   depth: u32,
+   cap: u32,
+) {
    for attachment in attachments {
-      let (width, height) = scaled(attachment.width, attachment.height);
+      let (width, height) = scaled(attachment.width, attachment.height, cap);
       items.push(CardItem {
          depth,
          node: CardLeaf::Image(UiImage {
@@ -302,13 +318,13 @@ fn image_items(items: &mut Vec<CardItem>, attachments: &[KeptAttachment], depth:
    }
 }
 
-fn deleted_card(record: &DeletedRecord) -> Vec<CardItem> {
+fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
    let mut items = vec![CardItem {
       depth: 0,
       node: CardLeaf::Column(container(
          Space::Sm,
          Align::Start,
-         box_style(0x33FF_3B30, RED),
+         box_style(0x33FF_3B30, RED, scale),
       )),
    }];
    items.push(CardItem {
@@ -337,17 +353,22 @@ fn deleted_card(record: &DeletedRecord) -> Vec<CardItem> {
          }),
       });
    }
-   image_items(&mut items, &record.attachments, 1);
+   image_items(
+      &mut items,
+      &record.attachments,
+      1,
+      (f64::from(IMAGE_MAX_WIDTH) * scale).round() as u32,
+   );
    items
 }
 
-fn edited_card(old: &Snapshot, removed: &[KeptAttachment]) -> Vec<CardItem> {
+fn edited_card(old: &Snapshot, removed: &[KeptAttachment], scale: f64) -> Vec<CardItem> {
    let mut items = vec![CardItem {
       depth: 0,
       node: CardLeaf::Column(container(
          Space::Sm,
          Align::Start,
-         box_style(0x26FE_E75C, YELLOW),
+         box_style(0x26FE_E75C, YELLOW, scale),
       )),
    }];
    items.push(CardItem {
@@ -368,7 +389,12 @@ fn edited_card(old: &Snapshot, removed: &[KeptAttachment]) -> Vec<CardItem> {
          }),
       });
    }
-   image_items(&mut items, removed, 1);
+   image_items(
+      &mut items,
+      removed,
+      1,
+      (f64::from(IMAGE_MAX_WIDTH) * scale).round() as u32,
+   );
    items
 }
 
@@ -429,7 +455,7 @@ fn load_deleted() {
          time,
          attachments,
       };
-      let card = deleted_card(&record);
+      let card = deleted_card(&record, scale());
       DELETED.with_borrow_mut(|deleted| {
          deleted.insert(id, record);
       });
@@ -549,7 +575,7 @@ impl Plugin for MessageLoggerEnhanced {
             .filter(|attachment| !snapshot.attachments.contains(attachment))
             .cloned()
             .collect();
-         let card = edited_card(&old, &removed);
+         let card = edited_card(&old, &removed, scale());
          CARDS.with_borrow_mut(|cards| {
             cards.insert(id, card);
          });
@@ -609,7 +635,7 @@ impl Plugin for MessageLoggerEnhanced {
          time: now(),
          attachments: snapshot.attachments.clone(),
       };
-      let card = deleted_card(&record);
+      let card = deleted_card(&record, scale());
       DELETED.with_borrow_mut(|deleted| {
          if deleted.len() >= DELETED_MAX {
             deleted.clear();
