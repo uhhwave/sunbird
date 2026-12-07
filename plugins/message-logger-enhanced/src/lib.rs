@@ -2,7 +2,10 @@
 //! itself. Port of Equicord's MessageLoggerEnhanced (GPL-3.0).
 
 use std::{
-   cell::RefCell,
+   cell::{
+      Cell,
+      RefCell,
+   },
    collections::{
       BTreeMap,
       HashSet,
@@ -722,26 +725,27 @@ async fn backfill() {
    }
 }
 
-/// Replays kept deletions belonging to the open channel, once each.
+/// Replays kept deletions belonging to the open channel. Entries stay
+/// queued and replay repeats (throttled), because the channel's first
+/// server sync can prune locally replayed rows again.
 fn replay_open() {
-   if REPLAY.with_borrow(|replay| replay.is_empty()) {
-      return;
+   thread_local! {
+      static LAST: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
    }
    let Some(open) = sunbird::plugin::ui::current_place().channel else {
       return;
    };
-   let ready: Vec<String> = REPLAY.with_borrow_mut(|replay| {
-      let mut ready = Vec::new();
-      let mut keep = Vec::new();
-      for (channel, raw) in replay.drain(..) {
-         if channel == open {
-            ready.push(raw);
-         } else {
-            keep.push((channel, raw));
-         }
-      }
-      *replay = keep;
-      ready
+   let now = sunbird::plugin::host::now();
+   if LAST.with(|last| last.get()) == (open, now / 3000) {
+      return;
+   }
+   LAST.with(|last| last.set((open, now / 3000)));
+   let ready: Vec<String> = REPLAY.with_borrow(|replay| {
+      replay
+         .iter()
+         .filter(|(channel, _)| *channel == open)
+         .map(|(_, raw)| raw.clone())
+         .collect()
    });
    for raw in ready {
       let _ = enqueue(Event::MessageCreate.name(), &raw);
