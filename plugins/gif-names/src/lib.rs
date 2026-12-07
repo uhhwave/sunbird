@@ -782,12 +782,12 @@ impl Plugin for GifNames {
             description: Some(
                "Saved on this device and shared by its signed-in accounts".to_owned(),
             ),
-            kind:        Kind::Button(Some(Icon::Mana("Gif".to_owned()))),
+            kind:        Kind::Button(Some(Icon::Mana("ExpandGif".to_owned()))),
          },
       ]);
       let row = Choice {
          label:  "Name This GIF".to_owned(),
-         icon:   Some(Icon::Mana("Gif".to_owned())),
+         icon:   Some(Icon::Mana("ExpandGif".to_owned())),
          danger: false,
       };
       let picker = add_gif_action(Hook::Naming.into(), &row).ok();
@@ -799,18 +799,22 @@ impl Plugin for GifNames {
       })
       .ok();
       let send = hook_send(Hook::Sending.into());
-      let command = |tag: Hook, name: &str, description: &str| {
-         register(tag.into(), name, description, None)
-            .inspect_err(|err| {
-               sunbird::plugin::log::write(
-                  sunbird::plugin::log::Level::Warn,
-                  &format!("/{name} is unavailable ({err:?})"),
-               );
-            })
-            .ok()
-      };
-      let gif = command(Hook::GifCommand, "gif", "Sends one of your named GIFs");
-      let gifs = command(Hook::LibraryCommand, "gifs", "Opens your named GIFs");
+      let gif = register(Hook::GifCommand.into(), "gif", "Sends one of your named GIFs", None)
+         .inspect_err(|err| {
+            sunbird::plugin::log::write(
+               sunbird::plugin::log::Level::Warn,
+               &format!("/gif is unavailable ({err:?})"),
+            );
+         })
+         .ok();
+      let gifs = register(Hook::LibraryCommand.into(), "gifs", "Opens your named GIFs", None)
+         .inspect_err(|err| {
+            sunbird::plugin::log::write(
+               sunbird::plugin::log::Level::Warn,
+               &format!("/gifs is unavailable ({err:?})"),
+            );
+         })
+         .ok();
       HELD.with_borrow_mut(|held| {
          held._name = name;
          held._picker = picker;
