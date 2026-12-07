@@ -75,24 +75,32 @@ jobs:
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
           MACOSX_DEPLOYMENT_TARGET: ${{ runner.os == 'macOS' && '13.0' || '' }}
         run: cargo +${{ matrix.toolchain }} build --locked --release -p phoenix-loader ${{ runner.os == 'Windows' && '-p phoenix-inject' || '' }}
+      # Zig's macOS libc stubs lack Mach headers that sunhook's Darwin code
+      # really uses, so the C compile needs a real SDK sysroot. The newest
+      # mirrored one is 11.3, which also becomes the deployment target.
+      - if: matrix.zigbuild
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: phracker/MacOSX-SDKs
+          ref: 041600eda65c6a668f66cb7d56b7d1da3e8bcc93
+          path: macos-sdk-source
+          sparse-checkout: MacOSX11.3.sdk
+          persist-credentials: false
       # The macOS loaders cross-build here instead of on a macOS runner.
-      # Zig's macOS libc stubs have no sys/syscall.h, which sunhook's bytesig
-      # includes unconditionally even though its Apple branch never uses it.
-      # An empty header satisfies that include without bringing in a whole SDK.
       # The linker's signature loads, but AMFI logs a complaint about it, so
       # both dylibs get an ad-hoc rcodesign signature like codesign gave them.
       - if: matrix.zigbuild
         env:
-          MACOSX_DEPLOYMENT_TARGET: '13.0'
+          MACOSX_DEPLOYMENT_TARGET: '11.3'
         run: |
           python3 -m pip install --user "cargo-zigbuild==0.24.1"
           curl -fsSL https://ziglang.org/download/0.15.1/zig-x86_64-linux-0.15.1.tar.xz | tar -xJ -C "$RUNNER_TEMP"
           curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz" | tar -xz -C "$RUNNER_TEMP"
           export PATH="$HOME/.local/bin:$RUNNER_TEMP/zig-x86_64-linux-0.15.1:$PATH"
-          mkdir -p "$RUNNER_TEMP/apple-include/sys"
-          : > "$RUNNER_TEMP/apple-include/sys/syscall.h"
-          export CFLAGS_aarch64_apple_darwin="-I$RUNNER_TEMP/apple-include"
-          export CFLAGS_x86_64_apple_darwin="-I$RUNNER_TEMP/apple-include"
+          SDK="$GITHUB_WORKSPACE/macos-sdk-source/MacOSX11.3.sdk"
+          test -f "$SDK/usr/include/mach/mach_vm.h"
+          export CFLAGS_aarch64_apple_darwin="-isysroot$SDK"
+          export CFLAGS_x86_64_apple_darwin="-isysroot$SDK"
           rustup target add --toolchain ${{ matrix.toolchain }} aarch64-apple-darwin x86_64-apple-darwin
           cargo zigbuild --locked --release -p phoenix-loader --target aarch64-apple-darwin --target x86_64-apple-darwin
           RCODESIGN="$(find "$RUNNER_TEMP" -type f -name rcodesign -perm -u+x -print -quit)"
