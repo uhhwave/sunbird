@@ -24,6 +24,10 @@ use sunbird::plugin::{
       now,
    },
    json::Value,
+   log::{
+      Level,
+      write,
+   },
    rewrite::{
       enqueue,
       intercept,
@@ -193,6 +197,9 @@ thread_local! {
    static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
    static CARD: RefCell<Option<MessageCard>> = const { RefCell::new(None) };
+   /// Persisted deletions whose rows replay on the first gateway event,
+   /// once the gateway is pumping (enqueues from init can be dropped).
+   static REPLAY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
    static TINTER: RefCell<Option<Decorator>> = const { RefCell::new(None) };
 }
 
@@ -469,8 +476,15 @@ fn load_deleted() {
       // The row itself is gone after a restart (the server deleted it and
       // the store purged it), so replay it locally before its card draws.
       if !raw.is_empty() {
-         let _ = enqueue(Event::MessageCreate.name(), &raw);
+         REPLAY.with_borrow_mut(|replay| replay.push(raw));
       }
+   }
+   let count = REPLAY.with_borrow(|replay| replay.len());
+   if count > 0 {
+      write(
+         Level::Info,
+         &format!("message-logger-enhanced: replaying {count} kept deletions"),
+      );
    }
 }
 
@@ -596,6 +610,10 @@ impl Plugin for MessageLoggerEnhanced {
    }
 
    async fn gateway_event(_tag: Hook, payload: &Payload) {
+      let replay = REPLAY.take();
+      for raw in replay {
+         let _ = enqueue(Event::MessageCreate.name(), &raw);
+      }
       let json = payload.json();
       let raw = json.to_text();
       let Some((id, snapshot)) = snapshot_of(&json, raw) else {
