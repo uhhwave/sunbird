@@ -28,10 +28,7 @@ use serde::{
 };
 use serde_json::value::RawValue;
 
-use crate::{
-   gateway_send,
-   js,
-};
+use crate::js;
 
 /// The Sunbird app's id. Discord has no app with it, and the index only needs
 /// a snowflake.
@@ -423,14 +420,21 @@ fn answer(body: &[u8]) {
    let Some(payload) = answered(body) else {
       return;
    };
+   let Some(event) = phoenix_runtime::gateway::event("INTERACTION_SUCCESS") else {
+      log::warn!("interaction: INTERACTION_SUCCESS not in this build's registry");
+      return;
+   };
    // Discord records the pending command after the send hook returns, so a
-   // success event injected here can find nothing to clear and the channel
+   // success event answered here can find nothing to clear and the channel
    // falls back to "The application did not respond". Answer a moment later,
    // and once more in case the first lands during the placeholder's redraw.
+   // Dispatch goes through the gateway queue straight to the handler: a
+   // frame handed to the receive stream without a sequence number is
+   // dropped by the session before it ever reaches that handler.
    std::thread::spawn(move || {
       for delay in [Duration::from_millis(300), Duration::from_millis(1200)] {
          std::thread::sleep(delay);
-         gateway_send::inject("INTERACTION_SUCCESS", &payload);
+         phoenix_runtime::gateway::enqueue(event, payload.to_string());
       }
    });
 }
@@ -469,7 +473,21 @@ fn answered(body: &[u8]) -> Option<serde_json::Value> {
          .map_or(0, |since| since.as_millis());
       serde_json::Value::String((now.saturating_sub(DISCORD_EPOCH_MS) << 22).to_string())
    });
-   let id = id.unwrap_or_else(|| nonce.clone());
+   // The dispatch the client clears pending commands on carries the id as
+   // a string snowflake and the nonce as a number, whatever shape the
+   // request sent them in.
+   let nonce_text = match &nonce {
+      serde_json::Value::String(text) => text.clone(),
+      other => other.to_string(),
+   };
+   let nonce = nonce_text
+      .parse::<u64>()
+      .map_or_else(|_| nonce, |value| serde_json::json!(value));
+   let id = match id {
+      Some(serde_json::Value::String(text)) => serde_json::Value::String(text),
+      Some(other) => serde_json::Value::String(other.to_string()),
+      None => serde_json::Value::String(nonce_text),
+   };
    Some(serde_json::json!({
       "id": id,
       "nonce": nonce,
@@ -488,7 +506,7 @@ mod tests {
               "data":{"name":"preview"}}"#,
       )
       .expect("a JSON request answers");
-      assert_eq!(payload["nonce"], "9007199254740993");
+      assert_eq!(payload["nonce"], serde_json::json!(9_007_199_254_740_993_u64));
       assert_eq!(payload["id"], "9007199254740993");
    }
 
@@ -502,15 +520,15 @@ mod tests {
    fn answered_uses_the_id_when_there_is_no_nonce() {
       let payload = answered(br#"{"id":"42"}"#).expect("a JSON request answers");
       assert_eq!(payload["id"], "42");
-      assert_eq!(payload["nonce"], "42");
+      assert_eq!(payload["nonce"], serde_json::json!(42));
    }
 
    #[test]
    fn answered_invents_a_snowflake_without_id_or_nonce() {
       let payload = answered(br#"{"data":{}}"#).expect("a JSON request answers");
-      let nonce = payload["nonce"].as_str().expect("a string snowflake");
-      assert!(!nonce.is_empty() && nonce.bytes().all(|byte| byte.is_ascii_digit()));
-      assert_eq!(payload["id"], payload["nonce"]);
+      let nonce = payload["nonce"].as_u64().expect("a numeric snowflake");
+      assert!(nonce > 0);
+      assert_eq!(payload["id"].as_str(), Some(nonce.to_string().as_str()));
    }
 
    #[test]

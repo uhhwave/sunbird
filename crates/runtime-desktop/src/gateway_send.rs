@@ -37,8 +37,6 @@ use phoenix_sigs::{
       WS_MESSAGE_TEXT_TAG,
    },
 };
-use serde::Serialize;
-
 use crate::{
    discord::{
       HostAllocFn,
@@ -81,14 +79,6 @@ const FRAME_TTL: Duration = Duration::from_secs(10);
 
 static FRAMES: Mutex<VecDeque<(Instant, String, String)>> = Mutex::new(VecDeque::new());
 static WAKER: Mutex<Option<Waker>> = Mutex::new(None);
-
-#[derive(Serialize)]
-struct Dispatch<'a, T> {
-   op: u8,
-   s:  Option<u64>,
-   t:  &'a str,
-   d:  &'a T,
-}
 
 pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
    let found = match crate::located::get("gateway::send", || gateway::send(ix)) {
@@ -191,34 +181,6 @@ fn install_recv(image: &Image<'static>, located: Found<GatewayRecv>, can_alloc: 
          );
       },
       Err(err) => log::error!("gateway receive: failed to swap vtable slots: {err}"),
-   }
-}
-
-/// Hands the gateway a dispatch frame for `event` as if Discord sent it. It
-/// carries no sequence number, so heartbeats and resumes keep Discord's.
-pub fn inject(event: &str, data: &impl Serialize) {
-   if POLL_NEXT[0].get().is_none() {
-      log::warn!("gateway receive: not hooked, {event} dropped");
-      return;
-   }
-   let frame = Dispatch {
-      op: 0,
-      s:  None,
-      t:  event,
-      d:  data,
-   };
-   let Ok(frame) = serde_json::to_string(&frame) else {
-      return;
-   };
-
-   FRAMES
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .push_back((Instant::now(), event.to_owned(), frame));
-   log::info!("gateway receive: queued {event}");
-   let waker = WAKER.lock().unwrap_or_else(PoisonError::into_inner).clone();
-   if let Some(waker) = waker {
-      waker.wake();
    }
 }
 
