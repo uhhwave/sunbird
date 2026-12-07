@@ -1779,6 +1779,115 @@ pub fn wrap_with_accessories(
    true
 }
 
+/// The GPUI element for one node of a plugin's message card.
+#[expect(
+   clippy::cast_precision_loss,
+   reason = "image sizes are display-sized and fit an f32 exactly"
+)]
+fn card_element(node: &phoenix_runtime::CardNode) -> Option<RawAnyElement> {
+   use phoenix_runtime::{
+      Align,
+      CardNode,
+      TextStyle,
+   };
+   let sym = SYMBOLS.get()?;
+   let b = Builder::new(sym);
+   match node {
+      CardNode::Row {
+         gap,
+         align,
+         children,
+      } => {
+         let mut row = h_row(gap.px(), false)?;
+         if *align == Align::Center {
+            style_div(&mut row, |s| s.set(s.at.align_items, 4));
+         }
+         for child in children {
+            if let Some(mut element) = card_element(child) {
+               push_any(&mut row, &mut element);
+            }
+         }
+         div_any(row)
+      },
+      CardNode::Column {
+         gap,
+         children,
+         ..
+      } => {
+         let mut column = v_stack(gap.px())?;
+         for child in children {
+            if let Some(mut element) = card_element(child) {
+               push_any(&mut column, &mut element);
+            }
+         }
+         div_any(column)
+      },
+      CardNode::Text { text, style, color } => {
+         let pal = crate::mana_theme::sunbird_palette();
+         let (hsla, size) = match style {
+            TextStyle::Muted | TextStyle::Label => {
+               (crate::mana_theme::color_to_hsla(pal.text_muted, None), 14.0)
+            },
+            TextStyle::Heading => (crate::mana_theme::color_to_hsla(pal.text, None), 18.0),
+            TextStyle::Code { .. } => (crate::mana_theme::color_to_hsla(pal.text, None), 14.0),
+            TextStyle::Body => (crate::mana_theme::color_to_hsla(pal.text, None), 16.0),
+         };
+         let hsla = color.map_or(hsla, argb_to_hsla);
+         div_any(b.text_line(text, hsla, size)?)
+      },
+      CardNode::Image { url, width, height } => {
+         image_any(url, *width as f32, *height as f32, 8.0)
+      },
+      CardNode::Divider => {
+         let mut divider = raw_div()?;
+         style_div(&mut divider, |s| {
+            s.length(s.at.size[1], gpui_px(1.0));
+            s.solid_background(crate::mana_theme::color_to_hsla(
+               crate::mana_theme::sunbird_palette().text_muted,
+               Some(0.35),
+            ));
+         });
+         div_any(divider)
+      },
+   }
+}
+
+/// Wraps a rendered message row in place with a plugin's message card
+/// underneath it, indented to the message text column like accessories.
+pub fn wrap_with_card(sret: *mut RawAnyElement, card: &phoenix_runtime::CardNode) -> bool {
+   let Some(sym) = SYMBOLS.get() else {
+      return false;
+   };
+   if sym.div_push_any.is_none() {
+      return false;
+   }
+   let Some(mut element) = card_element(card) else {
+      return false;
+   };
+   let b = Builder::new(sym);
+   // SAFETY: takes ownership of the original rendered `AnyElement` out of
+   // `sret`; the replacement is written back before returning.
+   let mut orig = unsafe { ptr::read(sret) };
+   let mut outer = b.v_stack(2.0);
+   if !b.push_any(&mut outer, &mut orig) {
+      // SAFETY: restore original element if push failed.
+      unsafe { ptr::write(sret, orig) };
+      return false;
+   }
+   let mut card_box = b.v_stack(2.0);
+   b.style_div(&mut card_box, |s| {
+      let [_, right, bottom, left] = s.at.padding;
+      s.length(right, gpui_px(16.0));
+      s.length(bottom, gpui_px(4.0));
+      s.length(left, gpui_px(72.0));
+   });
+   if b.push_any(&mut card_box, &mut element) {
+      outer = b.push_div(outer, card_box);
+   }
+   b.write_any(outer, sret);
+   true
+}
+
 /// Muted accessory text, for lines without a color of their own.
 fn accessory_muted() -> [f32; 4] {
    crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().text_muted, Some(0.85))

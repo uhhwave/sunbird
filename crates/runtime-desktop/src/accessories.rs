@@ -192,6 +192,26 @@ pub fn active() -> bool {
 fn wasm_active() -> bool {
    phoenix_runtime::wasm_decorates(Decoration::MessageContent)
       || phoenix_runtime::wasm_decorates(Decoration::MessageHeader)
+      || phoenix_runtime::wasm::cards::active()
+}
+
+/// What wasm message cards drew per message, asked by the worker beside the
+/// accessory lines.
+static CARD_CACHE: LazyLock<RwLock<std::collections::BTreeMap<u64, Vec<phoenix_runtime::CardNode>>>> =
+   LazyLock::new(|| RwLock::new(std::collections::BTreeMap::new()));
+
+/// Forgets what message cards drew for `message_id`, or for every message,
+/// and asks again through the accessory cache.
+pub fn invalidate_card(message_id: Option<u64>) {
+   if let Ok(mut cards) = CARD_CACHE.write() {
+      match message_id {
+         Some(id) => {
+            cards.remove(&id);
+         },
+         None => cards.clear(),
+      }
+   }
+   redecorate(message_id);
 }
 
 /// Forgets what was drawn for `message_id`, or for every message, so wasm
@@ -355,6 +375,18 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
                            .into_iter()
                            .map(|rendered| RenderedAccessory::from_wasm(&rendered, false)),
                      );
+                  }
+                  if phoenix_runtime::wasm::cards::active() {
+                     let cards = phoenix_runtime::wasm::cards::render(mid);
+                     if !cards.is_empty() {
+                        any_visible = true;
+                     }
+                     if let Ok(mut cache) = CARD_CACHE.write() {
+                        if cache.len() >= MAX_CACHE_ENTRIES {
+                           cache.clear();
+                        }
+                        cache.insert(mid, cards);
+                     }
                   }
                   let non_empty = !items.is_empty();
                   if complete(mid, items, revision) {
@@ -759,9 +791,12 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
       return;
    }
 
-   let Some(items) = lookup_cached(message_id, render) else {
-      return;
-   };
+   let items = lookup_cached(message_id, render).unwrap_or_default();
+   let cards = CARD_CACHE
+      .read()
+      .ok()
+      .and_then(|cache| cache.get(&message_id).cloned())
+      .unwrap_or_default();
 
    let tint = items.iter().rev().find_map(|item| item.tint);
    let lines = items
@@ -769,12 +804,17 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
       .filter(|item| !item.text.is_empty())
       .map(|item| (item.text, item.color))
       .collect::<Vec<_>>();
-   if lines.is_empty() && tint.is_none() {
+   if lines.is_empty() && tint.is_none() && cards.is_empty() {
       return;
    }
 
    let _ = std::panic::catch_unwind(|| {
-      gpui::wrap_with_accessories(sret, &lines, tint);
+      if !lines.is_empty() || tint.is_some() {
+         gpui::wrap_with_accessories(sret, &lines, tint);
+      }
+      for card in &cards {
+         gpui::wrap_with_card(sret, card);
+      }
    });
 }
 

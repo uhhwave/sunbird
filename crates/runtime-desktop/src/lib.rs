@@ -126,6 +126,7 @@ use phoenix_runtime::{
    UiRefusal,
    WasmAction,
    WasmCompletions,
+   WasmCard,
    WasmDecorator,
    WasmGifAction,
    WasmTab,
@@ -1602,6 +1603,18 @@ impl Platform for Desktop {
 
    fn redecorate(&self, decorator: &WasmDecorator, id: Option<u64>) {
       redecorate(decorator.decoration, id);
+   }
+
+   fn card_added(&self, _card: &WasmCard) -> Result<(), UiRefusal> {
+      Ok(())
+   }
+
+   fn card_removed(&self, _card: &WasmCard) {
+      accessories::invalidate_card(None);
+   }
+
+   fn recard(&self, _card: &WasmCard, id: Option<u64>) {
+      accessories::invalidate_card(id);
    }
 }
 

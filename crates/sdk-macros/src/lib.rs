@@ -457,6 +457,31 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "card-handler",
+         grant:   None,
+         methods: &["render_card"],
+         items:   quote! {
+            /// What a message card draws under message `id`, as a flat
+            /// pre-order list with each item's depth.
+            fn render_card(
+               _tag: Tag,
+               _id: u64,
+            ) -> Option<Vec<#imports::ui::CardItem>> {
+               None
+            }
+         },
+         forward: quote! {
+            impl #handlers::card_handler::Guest for SunbirdExports {
+               fn render_card(
+                  tag: u32,
+                  id: u64,
+               ) -> Option<Vec<#imports::ui::CardItem>> {
+                  <#ty as Plugin>::render_card(Tag::try_from(tag).ok()?, id)
+               }
+            }
+         },
+      },
+      Handler {
          export:  "gif-handler",
          grant:   None,
          methods: &["gif_action"],

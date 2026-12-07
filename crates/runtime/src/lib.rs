@@ -66,6 +66,7 @@ pub mod wasm;
 pub use platform::{
    Align,
    BannerPicture,
+   CardNode,
    ButtonSpec,
    ButtonStyle,
    ChoiceSpec,
@@ -105,6 +106,7 @@ pub use platform::{
    Tweak,
    UiRefusal,
    WasmAction,
+   WasmCard,
    WasmCommand,
    WasmCommandOption,
    WasmCompletions,

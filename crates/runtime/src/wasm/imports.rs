@@ -2386,6 +2386,13 @@ impl ui::Host for Guest {
       self.add_decorator(tag, decoration, priority, String::new())
    }
 
+   fn add_message_card(
+      &mut self,
+      tag: u32,
+   ) -> Result<Resource<crate::wasm::cards::MessageCard>, ui::UiError> {
+      self.add_card(tag)
+   }
+
    fn add_profile_section(
       &mut self,
       tag: u32,

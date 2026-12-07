@@ -69,6 +69,7 @@ world plugin {
    include with-native;
    export settings-handler;
    export ui-handler;
+   export card-handler;
    export menu-handler;
    export commands-handler;
    export gateway-handler;

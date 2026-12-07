@@ -161,6 +161,30 @@ interface ui {
       invalidate: func(id: option<snowflake>);
    }
 
+   /// One node of what a message card draws under a message: rows and
+   /// columns of text and pictures in the plugin's own layout. Cards travel
+   /// as a flat pre-order list, each item naming its depth, because WIT
+   /// types cannot recurse.
+   variant card-leaf {
+      row(stack),
+      column(stack),
+      text(text),
+      image(image),
+      divider,
+   }
+
+   record card-item {
+      depth: u32,
+      node: card-leaf,
+   }
+
+   /// Draws through `card-handler.render-card` per message, kept until
+   /// `invalidate`. Dropping it takes its cards down.
+   resource message-card {
+      /// Asks again for `id`, or for every message without one.
+      invalidate: func(id: option<snowflake>);
+   }
+
    /// A row in a menu or a picker.
    record choice {
       label: string,
@@ -276,6 +300,9 @@ interface ui {
    open-page: func(title: string, root: borrow<node>) -> result<mounted, ui-error>;
    /// Draws in the place named `where`, like `message-content`, which the SDK's `Decoration` names.
    decorate: func(tag: u32, where: string, priority: s32) -> result<decorator, ui-error>;
+   /// Draws a card under each message's content, asked through
+   /// `card-handler.render-card` by message id.
+   add-message-card: func(tag: u32) -> result<message-card, ui-error>;
    add-message-action: func(tag: u32, action: message-action) -> result<action, ui-error>;
    /// A row in the context menu on a person, a channel or a server. Desktop only.
    add-menu-action: func(tag: u32, target: menu-target, action: menu-action) -> result<action, ui-error>;
@@ -364,6 +391,21 @@ interface ui-handler {
    on-message-action: async func(tag: u32, child: option<u32>, message: borrow<message>);
    /// The first plugin to name a gesture has it run. Asked on Discord's UI thread on Desktop.
    double-tapped: func(tag: u32, message: borrow<message>) -> option<gesture>;
+}
+
+/// The cards plugins draw under messages, apart from `ui-handler` so a
+/// plugin built before they existed still loads: the host takes an
+/// interface a component does not export as one it never implemented.
+interface card-handler {
+   use ui.{card-item};
+   use types.{snowflake};
+
+   /// What `tag`'s card draws under message `id`, as a flat pre-order list
+   /// (first item at depth 0), or none to draw nothing. Runs off Discord's
+   /// UI threads but blocks a drawing worker, so it answers from what the
+   /// plugin already knows and calls `message-card.invalidate` once it
+   /// learns more.
+   render-card: func(tag: u32, id: snowflake) -> option<list<card-item>>;
 }
 
 /// The handlers for rows in the menus that are about one thing rather than a message, apart from

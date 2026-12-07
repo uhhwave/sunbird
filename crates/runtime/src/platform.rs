@@ -281,6 +281,40 @@ pub struct WasmDecorator {
    pub title:      String,
 }
 
+/// A wasm plugin's message card registration, as platforms see it.
+#[derive(Clone, Debug)]
+pub struct WasmCard {
+   pub id:     u64,
+   pub plugin: String,
+}
+
+/// One node of what a wasm plugin's message card draws under a message.
+/// Colors are 32-bit ARGB.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CardNode {
+   Row {
+      gap:      Space,
+      align:    Align,
+      children: Vec<Self>,
+   },
+   Column {
+      gap:      Space,
+      align:    Align,
+      children: Vec<Self>,
+   },
+   Text {
+      text:  String,
+      style: TextStyle,
+      color: Option<u32>,
+   },
+   Image {
+      url:    String,
+      width:  u32,
+      height: u32,
+   },
+   Divider,
+}
+
 /// A GPUI key name held with Ctrl or Alt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShortcutSpec {
@@ -988,4 +1022,14 @@ pub trait Platform: Sync {
    /// Forgets what `decorator` drew for item `id`, or for every item, and
    /// asks it again.
    fn redecorate(&self, _decorator: &WasmDecorator, _id: Option<u64>) {}
+
+   fn card_added(&self, _card: &WasmCard) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn card_removed(&self, _card: &WasmCard) {}
+
+   /// Forgets what `card` drew for message `id`, or for every message, and
+   /// asks it again.
+   fn recard(&self, _card: &WasmCard, _id: Option<u64>) {}
 }
