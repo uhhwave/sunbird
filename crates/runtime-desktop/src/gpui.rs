@@ -1861,11 +1861,11 @@ fn card_element(
          let pal = crate::mana_theme::sunbird_palette();
          let (hsla, size) = match style {
             TextStyle::Muted | TextStyle::Label => {
-               (crate::mana_theme::color_to_hsla(pal.text_muted, None), 14.0)
+               (crate::mana_theme::color_to_hsla(pal.text_muted, None), 11.0)
             },
-            TextStyle::Heading => (crate::mana_theme::color_to_hsla(pal.text, None), 18.0),
-            TextStyle::Code { .. } => (crate::mana_theme::color_to_hsla(pal.text, None), 14.0),
-            TextStyle::Body => (crate::mana_theme::color_to_hsla(pal.text, None), 16.0),
+            TextStyle::Heading => (crate::mana_theme::color_to_hsla(pal.text, None), 15.0),
+            TextStyle::Code { .. } => (crate::mana_theme::color_to_hsla(pal.text, None), 12.0),
+            TextStyle::Body => (crate::mana_theme::color_to_hsla(pal.text, None), 13.0),
          };
          let hsla = color.map_or(hsla, argb_to_hsla);
          div_any(b.text_line(text, hsla, size)?)
