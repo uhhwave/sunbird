@@ -841,22 +841,29 @@ pub fn install_optimistic_delete(image: &Image<'static>, ix: &crate::located::La
    let found = crate::located::get("settings::optimistic_delete", || {
       ix.func(del_fn)
          .and_then(|handler| settings::optimistic_delete(ix, handler))
-   })
-   .map(|found| {
-         if crate::X86_CODE {
-            (vec![found.sibling], found.sibling_ids)
-         } else {
-            (found.deletes, found.deletes_ids)
-         }
-      });
-   let (funcs, ids) = match found {
-      Ok(found) => found,
+   });
+   let found = match found {
+      Ok(found) => {
+         // The menu's delete and its per-map copies all remove through the
+         // same store path, and which one a given delete takes (guild
+         // channel, DM) varies, so hook every candidate.
+         let mut pairs = vec![(found.sibling, found.sibling_ids)];
+         pairs.extend(
+            found
+               .deletes
+               .into_iter()
+               .map(|func| (func, found.deletes_ids)),
+         );
+         pairs.sort_by_key(|&(func, _)| func);
+         pairs.dedup_by_key(|pair| pair.0);
+         pairs
+      },
       Err(err) => {
          log::warn!("desktop accessories: {err}, skipping optimistic delete hook");
          return;
       },
    };
-   for (index, &func) in funcs.iter().take(MAX_DELETES).enumerate() {
+   for (index, &(func, ids)) in found.iter().take(MAX_DELETES).enumerate() {
       // SAFETY: runs from `prepare` before Discord threads execute; each
       // detour forwards every argument of the store delete, either form.
       let Some(orig) = (unsafe {
@@ -874,12 +881,16 @@ pub fn install_optimistic_delete(image: &Image<'static>, ix: &crate::located::La
    }
 }
 
-/// The client's own message deletes, one detour and original each; arm64
-/// Discord has two.
-const MAX_DELETES: usize = 2;
+/// The client's own message deletes, one detour and original each: the
+/// sibling and its per-map copies.
+const MAX_DELETES: usize = 6;
 const DETOURS: [OptimisticDeleteFn; MAX_DELETES] = [
    optimistic_delete_detour::<0>,
    optimistic_delete_detour::<1>,
+   optimistic_delete_detour::<2>,
+   optimistic_delete_detour::<3>,
+   optimistic_delete_detour::<4>,
+   optimistic_delete_detour::<5>,
 ];
 
 unsafe extern "C" fn optimistic_delete_detour<const N: usize>(

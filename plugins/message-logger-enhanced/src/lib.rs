@@ -138,7 +138,7 @@ const YELLOW: u32 = 0xFFFE_E75C;
 const STORE_KEY: &str = "deleted";
 const SNAPSHOT_MAX: usize = 2000;
 const DELETED_MAX: usize = 500;
-const IMAGE_MAX_WIDTH: u32 = 288;
+const IMAGE_MAX_WIDTH: u32 = 240;
 
 #[derive(Clone)]
 struct Snapshot {
@@ -149,6 +149,9 @@ struct Snapshot {
    guild: Option<u64>,
    bot: bool,
    attachments: Vec<KeptAttachment>,
+   /// The message as its last create or update arrived, to bring a
+   /// locally removed own message back when its delete is kept.
+   raw: String,
 }
 
 #[derive(Clone, PartialEq, Eq, sunbird_sdk::ToJson)]
@@ -205,7 +208,7 @@ fn text_of(value: &Value, key: &str) -> Option<String> {
    value.get(key).and_then(|field| field.text())
 }
 
-fn snapshot_of(json: &Value) -> Option<(u64, Snapshot)> {
+fn snapshot_of(json: &Value, raw: String) -> Option<(u64, Snapshot)> {
    let id = json.get("id")?.unsigned()?;
    let channel = json.get("channel_id")?.unsigned()?;
    let author = json.get("author");
@@ -243,6 +246,7 @@ fn snapshot_of(json: &Value) -> Option<(u64, Snapshot)> {
          guild: json.get("guild_id").and_then(|guild| guild.unsigned()),
          bot,
          attachments,
+         raw,
       },
    ))
 }
@@ -265,7 +269,7 @@ fn box_style(background: u32, border: u32) -> CardStyle {
       border_color: Some(border),
       border_width: 1,
       radius: 8,
-      max_width: Some(480),
+      max_width: Some(320),
    }
 }
 
@@ -526,7 +530,8 @@ impl Plugin for MessageLoggerEnhanced {
 
    async fn gateway_event(_tag: Hook, payload: &Payload) {
       let json = payload.json();
-      let Some((id, snapshot)) = snapshot_of(&json) else {
+      let raw = json.to_text();
+      let Some((id, snapshot)) = snapshot_of(&json, raw) else {
          return;
       };
       if ignored(&snapshot) {
@@ -559,7 +564,8 @@ impl Plugin for MessageLoggerEnhanced {
       }
       let json = payload.json();
       let stash = |id: u64| {
-         if let Some(snapshot) = SNAPSHOTS.with_borrow(|snapshots| snapshots.get(&id).cloned())
+         let snapshot = SNAPSHOTS.with_borrow(|snapshots| snapshots.get(&id).cloned());
+         if let Some(snapshot) = snapshot
             && !ignored(&snapshot)
          {
             PENDING.with_borrow_mut(|pending| {
@@ -590,6 +596,11 @@ impl Plugin for MessageLoggerEnhanced {
       let Some(snapshot) = PENDING.with_borrow_mut(|pending| pending.remove(&id)) else {
          return;
       };
+      // Deleting your own message removes its row before the echo arrives,
+      // whatever the hooks say, so bring the row back locally first.
+      if current_user() == Some(snapshot.author_id) && !snapshot.raw.is_empty() {
+         let _ = enqueue(Event::MessageCreate.name(), &snapshot.raw);
+      }
       let record = DeletedRecord {
          id: id.to_string(),
          channel: snapshot.channel.to_string(),
