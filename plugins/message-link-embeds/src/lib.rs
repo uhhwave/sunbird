@@ -13,8 +13,10 @@ use sunbird::plugin::{
    json::Value,
    ui::{
       Align,
+      CardContainer,
       CardItem,
       CardLeaf,
+      CardStyle,
       Image as UiImage,
       MessageCard,
       Space,
@@ -153,11 +155,37 @@ async fn channel_name(link: &Link) -> Option<String> {
    Value::parse(&text)?.get("name")?.text()
 }
 
-fn stack(gap: Space, align: Align) -> Stack {
-   Stack {
-      gap,
-      align,
-      wrap: false,
+fn plain() -> CardStyle {
+   CardStyle {
+      padding: 0,
+      background: None,
+      border_color: None,
+      border_width: 0,
+      radius: 0,
+      max_width: None,
+   }
+}
+
+fn container(gap: Space, align: Align, style: CardStyle) -> CardContainer {
+   CardContainer {
+      stack: Stack {
+         gap,
+         align,
+         wrap: false,
+      },
+      style,
+   }
+}
+
+/// The card's own chrome: a raised, bordered box capped at chat width.
+fn card_style() -> CardStyle {
+   CardStyle {
+      padding: 10,
+      background: Some(0xFF2B_2D31),
+      border_color: Some(0xFF3F_4147),
+      border_width: 1,
+      radius: 8,
+      max_width: Some(560),
    }
 }
 
@@ -177,11 +205,11 @@ fn card_for(target: &Value, channel: Option<&str>) -> Option<Vec<CardItem>> {
    }
    let mut items = vec![CardItem {
       depth: 0,
-      node: CardLeaf::Column(stack(Space::Sm, Align::Start)),
+      node: CardLeaf::Column(container(Space::Sm, Align::Start, card_style())),
    }];
    items.push(CardItem {
       depth: 1,
-      node: CardLeaf::Row(stack(Space::Sm, Align::Center)),
+      node: CardLeaf::Row(container(Space::Sm, Align::Center, plain())),
    });
    if let Some(avatar) = author.as_ref().and_then(avatar_url) {
       items.push(CardItem {
@@ -195,7 +223,7 @@ fn card_for(target: &Value, channel: Option<&str>) -> Option<Vec<CardItem>> {
    }
    items.push(CardItem {
       depth: 2,
-      node: CardLeaf::Column(stack(Space::Xs, Align::Start)),
+      node: CardLeaf::Column(container(Space::Xs, Align::Start, plain())),
    });
    items.push(CardItem {
       depth: 3,
@@ -277,7 +305,7 @@ impl Plugin for MessageLinkEmbeds {
             .map_err(|err| format!("{err:?}"))?,
       ];
       SUBSCRIPTIONS.set(subscriptions);
-      match add_message_card(Hook::Card.into()) {
+      match add_message_card(Hook::Card.into(), "below") {
          Ok(card) => CARD.set(Some(card)),
          Err(err) => {
             return Err(format!("message cards unavailable: {err:?}"));
@@ -337,7 +365,7 @@ impl Plugin for MessageLinkEmbeds {
       // Sibling cards stack under one root column, divided between them.
       let mut items = vec![CardItem {
          depth: 0,
-         node: CardLeaf::Column(stack(Space::Sm, Align::Start)),
+         node: CardLeaf::Column(container(Space::Sm, Align::Start, card_style())),
       }];
       for (index, card) in cards.into_iter().enumerate() {
          if index > 0 {
