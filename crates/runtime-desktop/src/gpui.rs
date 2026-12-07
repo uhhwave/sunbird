@@ -561,6 +561,8 @@ unsafe fn switch_callback(
             // The login entry is the registry or a file, so it is written off
             // Discord's UI thread.
             std::thread::spawn(crate::config::save_or_report);
+            // The channel switch shows a restart row once it differs.
+            crate::settings::refresh();
          },
          Action::TogglePlugin(name) => phoenix_runtime::set_enabled(&name, on),
          _ => {},
@@ -1656,6 +1658,14 @@ pub fn argb_to_hsla(argb: u32) -> [f32; 4] {
       (h, s)
    };
    [h, s, l, a]
+}
+
+/// Stores a closure's boxed capture in a host Rc. The supplied vtable must drop the Box.
+pub fn alloc_rc_box<T>(capture: Box<T>) -> Option<*mut RcInner> {
+   let rc = alloc_rc_u64(0)?;
+   // SAFETY: the newly allocated Rc has one pointer-sized, aligned data word.
+   unsafe { (&raw mut (*rc).action_id).cast::<*mut T>().write(Box::into_raw(capture)) };
+   Some(rc)
 }
 
 /// Allocates an `RcInner { strong: 1, weak: 1, action_id: value }` on

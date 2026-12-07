@@ -1,42 +1,7 @@
 [
   {
-    "name": "fakenitro",
-    "url": "https://github.com/sunbird-tools/plugins/releases/download/v0.1.0/fakenitro.wasm",
-    "sha256": "dda0a5c18e3d1c4572a484966992e4e29bf2a5aeb41e10eab75cb208342bdf86"
-  },
-  {
-    "name": "gif-provider-switcher",
-    "url": "https://github.com/sunbird-tools/plugins/releases/download/v0.1.0/gif-provider-switcher.wasm",
-    "sha256": "5b96cfd88e12215187d6b80916587c3329088c6ab5e784a879b098fa28da9061"
-  },
-  {
-    "name": "keyword-notify",
-    "url": "https://github.com/sunbird-tools/plugins/releases/download/v0.1.0/keyword-notify.wasm",
-    "sha256": "02e3685c6e3d27872b86fcab80cd7db3b69f0c89d66c65c05e00a2e393260b26"
-  },
-  {
-    "name": "message-logger",
-    "url": "https://github.com/sunbird-tools/plugins/releases/download/v0.1.0/message-logger.wasm",
-    "sha256": "5d1c27837aeb67d55d54026d4c10305fd2531e49bc0bfa3a3c01c8422c1ce6ce"
-  },
-  {
-    "name": "permissions-viewer",
-    "url": "https://github.com/sunbird-tools/plugins/releases/download/v0.1.0/permissions-viewer.wasm",
-    "sha256": "77d179cf67c82b247353ed5e3a32b2428abb621b3f0d42b4ad5c8ab762b58394"
-  },
-  {
-    "name": "platform-indicators",
-    "url": "https://github.com/sunbird-tools/plugins/releases/download/v0.1.0/platform-indicators.wasm",
-    "sha256": "3e483ce6fdda6abfdc1b4fbecd321e8017787b31da5768d486732e47a16d4df0"
-  },
-  {
-    "name": "relationship-notifier",
-    "url": "https://github.com/sunbird-tools/plugins/releases/download/v0.1.0/relationship-notifier.wasm",
-    "sha256": "6bdac788f6b4e36d597458a6263429a61a54102aff8066734615d506fc57bb88"
-  },
-  {
-    "name": "reviewdb",
-    "url": "https://github.com/sunbird-tools/plugins/releases/download/v0.1.0/reviewdb.wasm",
-    "sha256": "572a5827dfeaf7bc49bdccd39999103af9c76a091be548459d79acbd657d77a6"
+    "repo": "sunbird-tools/plugins",
+    "tag": "v0.2.0",
+    "sha256": "845c8cddd679526cdd1cdd4a7da6b6cd55740826a97c1ab74e1f88fbbc2b7c1b"
   }
 ]

@@ -665,14 +665,12 @@ fn staging() -> Result<PathBuf, String> {
 /// the launcher's swap is two renames.
 #[cfg(target_os = "linux")]
 fn staging() -> Result<PathBuf, String> {
-   let root = managed_root().ok_or(UNMANAGED)?;
+   let root = managed_root()
+      .ok_or("Sunbird can only update a Discord installed with install-discord.sh")?;
    let mut dir = root.into_os_string();
    dir.push(".update");
    Ok(PathBuf::from(dir))
 }
-
-#[cfg(target_os = "linux")]
-const UNMANAGED: &str = "Sunbird can only update a Discord installed with install-discord.sh";
 
 /// The folder `scripts/install-discord.sh` installed this Discord in, found by
 /// its marker above the running executable.

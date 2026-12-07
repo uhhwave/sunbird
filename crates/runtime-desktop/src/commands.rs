@@ -67,8 +67,8 @@ pub enum OptionKind {
 }
 
 impl OptionKind {
-   const fn of(kind: phoenix_runtime::wasm::imports::OptionKind) -> Self {
-      use phoenix_runtime::wasm::imports::OptionKind as Wasm;
+   const fn of(kind: phoenix_runtime::WasmOptionKind) -> Self {
+      use phoenix_runtime::WasmOptionKind as Wasm;
       match kind {
          Wasm::Text => Self::Text,
          Wasm::Integer => Self::Integer,
@@ -106,9 +106,52 @@ impl OptionKind {
 }
 
 static ENTRIES: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+static WASM_ENTRIES: Mutex<Vec<(u64, Entry)>> = Mutex::new(Vec::new());
 
 pub fn sync(entries: Vec<Entry>) {
    *ENTRIES.lock().unwrap_or_else(PoisonError::into_inner) = entries;
+}
+
+/// Registers a wasm plugin's slash command for Discord's `/` list.
+pub fn add_wasm(
+   command: &phoenix_runtime::WasmCommand,
+) -> Result<(), phoenix_runtime::CommandRefusal> {
+   let js = ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
+   let mut wasm = WASM_ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
+   if js.iter().any(|entry| entry.name == command.name)
+      || wasm.iter().any(|(_, entry)| entry.name == command.name)
+   {
+      return Err(phoenix_runtime::CommandRefusal::Taken);
+   }
+   drop(js);
+   wasm.push((
+      command.id,
+      Entry {
+         name:        command.name.clone(),
+         description: command.description.clone(),
+         plugin:      command.plugin.clone(),
+         options:     command
+            .options
+            .iter()
+            .map(|option| OptionSpec {
+               name:        option.name.clone(),
+               description: option.description.clone(),
+               kind:        OptionKind::of(option.kind),
+               required:    option.required,
+               choices:     option.choices.clone(),
+            })
+            .collect(),
+      },
+   ));
+   drop(wasm);
+   Ok(())
+}
+
+pub fn remove_wasm(id: u64) {
+   WASM_ENTRIES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .retain(|(entry_id, _)| *entry_id != id);
 }
 
 /// The plugins' commands, and `/debug` unless a plugin took its name.
@@ -117,26 +160,15 @@ pub fn entries() -> Vec<Entry> {
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .clone();
-   entries.extend(
-      phoenix_runtime::wasm::imports::command_specs()
-         .into_iter()
-         .map(|spec| Entry {
-            name:        spec.name,
-            description: spec.description,
-            plugin:      spec.plugin,
-            options:     spec
-               .options
-               .into_iter()
-               .map(|option| OptionSpec {
-                  name:        option.name,
-                  description: option.description,
-                  kind:        OptionKind::of(option.kind),
-                  required:    option.required,
-                  choices:     option.choices,
-               })
-               .collect(),
-         }),
-   );
+   for (_, entry) in WASM_ENTRIES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+   {
+      if !entries.iter().any(|existing| existing.name == entry.name) {
+         entries.push(entry.clone());
+      }
+   }
    entries.sort_by(|left, right| left.name.cmp(&right.name));
    if !entries
       .iter()
@@ -348,7 +380,7 @@ pub fn intercept(method: &str, path: &str, body: &[u8]) -> Option<RequestAction>
    let name = interaction.data.name;
    // A wasm command that declared options gets them as one JSON object, so a
    // plugin reads `{"action":"save","name":"work"}` rather than parsing words.
-   let args = if phoenix_runtime::wasm::imports::command_has_options(&name) {
+   let args = if phoenix_runtime::wasm::commands::has_options(&name) {
       let mut values = serde_json::Map::new();
       for option in interaction.data.options {
          values.insert(option.name, option.value);
@@ -364,10 +396,26 @@ pub fn intercept(method: &str, path: &str, body: &[u8]) -> Option<RequestAction>
          .unwrap_or_default()
    };
    let channel = interaction.channel_id.as_str().into_owned();
-   if phoenix_runtime::wasm::imports::run_command(&name, &args, Some(&channel)) {
-      return Some(RequestAction::Drop);
-   }
-   std::thread::spawn(move || js::commands::run_and_send(&name, &args, &channel));
+   std::thread::spawn(move || {
+      match phoenix_runtime::wasm::commands::run(&name, &args, channel.parse().ok()) {
+         Some(phoenix_runtime::CommandOutcome::Send(text)) => {
+            let Ok(body) = serde_json::to_vec(&serde_json::json!({ "content": text })) else {
+               return;
+            };
+            let headers = vec![("Content-Type".to_owned(), "application/json".to_owned())];
+            if let Err(err) = crate::discord::send(
+               "POST",
+               &format!("/channels/{channel}/messages"),
+               headers,
+               body,
+            ) {
+               log::warn!("command send: {err}");
+            }
+         },
+         Some(phoenix_runtime::CommandOutcome::Nothing) => {},
+         None => js::commands::run_and_send(&name, &args, &channel),
+      }
+   });
    Some(RequestAction::Drop)
 }
 

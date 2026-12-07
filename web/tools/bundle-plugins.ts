@@ -1,7 +1,7 @@
 // Bundles plugins/*/src/index.ts into web/plugins/<name>.js (esbuild IIFE, es2023, opened by the `// @` lines
 // written from plugins/<name>/manifest.ts), builds the Rust plugins into web/plugins/<name>.wasm, and lists
-// both in web/plugins/index.json for the site. It also fetches the plugins web/external.json pins (built in
-// other repos) into web/plugins and lists them the same way.
+// both in web/plugins/index.json for the site. It also fetches the plugins of the releases web/external.json
+// pins (built in other repos) into web/plugins and lists them the same way.
 // usage: node web/tools/bundle-plugins.ts   (esbuild on PATH, or ESBUILD=path/to/esbuild)
 //        node web/tools/bundle-plugins.ts --out <dir> [name...]   bundles only, unlisted ones too, for dev builds
 //                                                                  (external plugins only when named)
@@ -120,20 +120,51 @@ for (const name of readdirSync(`${root}plugins`).sort()) {
     ...(manifest.warning ? { warning: manifest.warning } : {}),
   });
 }
-// web/external.json pins plugins built in other repos as [{ "name", "url", "sha256" }], each url a released .js
-// bundle or plugin-pack component. They run with the user's session, so a new version lands only through a
-// reviewed change to its pin.
-const externals: { name: string; url: string; sha256: string }[] = JSON.parse(
+// web/external.json pins each other repo's release by tag and the sha256 of its external.json, so a plugin
+// bump goes through review here. That list pins every plugin file by sha256 under the same release.
+interface ExternalPin {
+  name: string;
+  url: string;
+  sha256: string;
+}
+const sha256Hex = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+const releases: { repo: string; tag: string; sha256: string }[] = JSON.parse(
   readFileSync(fileURLToPath(new URL('../external.json', import.meta.url)), 'utf8'),
 );
+const needExternals = !dev || only.some((name) => !existsSync(`${root}plugins/${name}`));
+const externals: ExternalPin[] = [];
+for (const { repo, tag, sha256 } of needExternals ? releases : []) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !/^[\w.-]+$/.test(tag)) throw new Error(`invalid external release: ${repo} ${tag}`);
+  const assets = `https://github.com/${repo}/releases/download/${tag}/`;
+  const response = await fetch(`${assets}external.json`);
+  if (!response.ok) throw new Error(`${repo}: ${assets}external.json answered ${response.status}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const hash = sha256Hex(bytes);
+  if (hash !== sha256) throw new Error(`${repo}: ${assets}external.json has sha256 ${hash}, web/external.json pins ${sha256}`);
+  const items: unknown = JSON.parse(bytes.toString('utf8'));
+  if (!Array.isArray(items)) throw new Error(`${repo}: ${assets}external.json is not a JSON array`);
+  for (const item of items) {
+    if (
+      typeof item !== 'object' || item === null
+      || typeof item.name !== 'string' || typeof item.sha256 !== 'string'
+      || typeof item.url !== 'string' || !item.url.startsWith(assets)
+    ) {
+      throw new Error(`${repo}: ${assets}external.json has an invalid plugin entry`);
+    }
+    externals.push({ name: item.name, url: item.url, sha256: item.sha256 });
+  }
+}
+const seenExternals = new Set<string>();
 for (const { name, url, sha256 } of externals) {
   if (dev && !only.includes(name)) continue;
+  if (seenExternals.has(name)) throw new Error(`${name} appears more than once in web/external.json`);
+  seenExternals.add(name);
   if (existsSync(`${root}plugins/${name}`)) throw new Error(`${name} is in both web/external.json and plugins/`);
   const response = await fetch(url);
   if (!response.ok) throw new Error(`${name}: ${url} answered ${response.status}`);
   const bytes = Buffer.from(await response.arrayBuffer());
-  const hash = createHash('sha256').update(bytes).digest('hex');
-  if (hash !== sha256.toLowerCase()) throw new Error(`${name}: ${url} has sha256 ${hash}, web/external.json pins ${sha256}`);
+  const hash = sha256Hex(bytes);
+  if (hash !== sha256.toLowerCase()) throw new Error(`${name}: ${url} has sha256 ${hash}, external.json lists ${sha256}`);
   const isWasm = bytes.subarray(0, 4).equals(Buffer.from([0x00, 0x61, 0x73, 0x6d]));
   const manifest = isWasm ? wasmManifest(bytes) : bannerManifest(bytes.toString('utf8'));
   if (!manifest?.description) throw new Error(`${name}: ${url} has no plugin manifest with a description`);

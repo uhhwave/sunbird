@@ -10,12 +10,13 @@ use std::{
    },
 };
 
+use phoenix_runtime::update::Channel;
 use phoenix_ui_desktop::Autostart;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// The launcher.conf keys are flags by design; the launchers read them as
-// plain booleans.
-#[expect(clippy::struct_excessive_bools, reason = "the config's keys are all flags")]
+// The launcher.conf keys are flags by design, apart from the channel; the
+// launchers read them as plain booleans.
+#[expect(clippy::struct_excessive_bools, reason = "the config's keys are flags")]
 pub struct LauncherConfig {
    /// The first-launch modal was answered or dismissed.
    pub onboarded:          bool,
@@ -31,6 +32,9 @@ pub struct LauncherConfig {
    /// Unlocks unsupported developer tools (like installing any Discord build
    /// from manifests on Windows) and marks `/debug` reports accordingly.
    pub developer_mode:     bool,
+   /// Where the launcher fetches the loader from on its next start, which
+   /// the runtime's update checks follow from then on.
+   pub channel:            Channel,
 }
 
 impl Default for LauncherConfig {
@@ -42,6 +46,7 @@ impl Default for LauncherConfig {
          auto_update:        true,
          patch_build_expiry: true,
          developer_mode:     false,
+         channel:            Channel::Stable,
       }
    }
 }
@@ -55,6 +60,10 @@ impl LauncherConfig {
          let Some((key, value)) = line.split_once('=') else {
             continue;
          };
+         if key.trim() == "channel" {
+            config.channel = Channel::parse(value).unwrap_or_default();
+            continue;
+         }
          let value = match value.trim() {
             "true" => true,
             "false" => false,
@@ -75,7 +84,7 @@ impl LauncherConfig {
 
    #[must_use]
    pub fn render(self) -> String {
-      format!(
+      let mut text = format!(
          "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\npatch_build_expiry={}\ndeveloper_mode={}\n",
          self.onboarded,
          self.auto_start,
@@ -83,7 +92,11 @@ impl LauncherConfig {
          self.auto_update,
          self.patch_build_expiry,
          self.developer_mode
-      )
+      );
+      text.push_str("channel=");
+      text.push_str(self.channel.name());
+      text.push('\n');
+      text
    }
 
    const fn autostart(self) -> Autostart {
@@ -179,7 +192,10 @@ pub fn save_or_report() {
 
 #[cfg(test)]
 mod tests {
-   use super::LauncherConfig;
+   use super::{
+      Channel,
+      LauncherConfig,
+   };
 
    #[test]
    fn missing_file_means_defaults() {
@@ -192,6 +208,7 @@ mod tests {
             && defaults.auto_update
             && defaults.patch_build_expiry
             && !defaults.developer_mode
+            && defaults.channel == Channel::Stable
       );
    }
 
@@ -204,6 +221,7 @@ mod tests {
          auto_update:        false,
          patch_build_expiry: false,
          developer_mode:     true,
+         channel:            Channel::Prerelease,
       };
       assert_eq!(LauncherConfig::parse(&config.render()), config);
       let parsed = LauncherConfig::parse(
@@ -213,5 +231,13 @@ mod tests {
          auto_update: false,
          ..LauncherConfig::default()
       });
+      assert_eq!(
+         LauncherConfig::parse("channel = prerelease\r\n").channel,
+         Channel::Prerelease
+      );
+      assert_eq!(
+         LauncherConfig::parse("channel=nightly\n").channel,
+         Channel::Stable
+      );
    }
 }

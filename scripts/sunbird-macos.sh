@@ -7,9 +7,15 @@
 #   curl -fsSL https://assets.sunbird.tools/plugins/sunbird-macos.sh | sh
 #   curl -fsSL https://assets.sunbird.tools/plugins/sunbird-macos.sh | sh -s -- "/path/to/Discord Phoenix.app"
 #   curl -fsSL https://assets.sunbird.tools/plugins/sunbird-macos.sh | sh -s -- --uninstall
+#   curl -fsSL https://assets.sunbird.tools/plugins/sunbird-macos.sh | sh -s -- --channel prerelease
 #
 # The launcher runs a newer copy of this with --launcher-only, which rewrites
 # Sunbird.app where it is and keeps the loader it has.
+#
+# --channel stable|prerelease (or SUNBIRD_CHANNEL) picks where Sunbird updates
+# from and saves it in launcher.conf, where Sunbird's settings switch it too.
+# Running this again with --channel stable is how a prerelease that won't
+# start goes back.
 #
 # SUNBIRD_SITE points it at a local server for testing.
 #
@@ -22,10 +28,26 @@ set -eu
 site=${SUNBIRD_SITE:-https://assets.sunbird.tools}
 home="$HOME/Library/Application Support/Sunbird"
 launcher_only=
-if [ "${1:-}" = --launcher-only ]; then
-   launcher_only=1
+channel=${SUNBIRD_CHANNEL:-}
+while :; do
+   case ${1:-} in
+      --launcher-only) launcher_only=1 ;;
+      --channel=*) channel=${1#--channel=} ;;
+      --channel)
+         channel=${2:-}
+         [ $# -ge 2 ] && shift
+         ;;
+      *) break ;;
+   esac
    shift
-fi
+done
+case $channel in
+   '' | stable | prerelease) ;;
+   *)
+      echo "There is no Sunbird channel named '$channel'. Use stable or prerelease." >&2
+      exit 1
+      ;;
+esac
 # /Applications is writable by admin accounts only. A refresh keeps Sunbird.app
 # where it is.
 if [ -n "$launcher_only" ] && [ -d /Applications/Sunbird.app ]; then
@@ -165,10 +187,36 @@ fail() {
 # Sunbird's settings write this into the runtime's home; a loader that is
 # already here is kept when they turn updates off. --update always checks.
 conf="\${LIBDISCORD_DATA_DIR:-\$HOME/Library/Application Support/libdiscord}/sunbird/launcher.conf"
+# The update channel is launcher.conf's, or SUNBIRD_CHANNEL's (the installer's
+# --channel), which is saved there for Sunbird's settings and later starts. It
+# is unset after, so a restart follows a switch made in the settings since.
+channel=\$(sed -n 's/^ *channel *= *//p' "\$conf" 2>/dev/null | tail -n 1 | tr -d ' \\r')
+[ "\$channel" = prerelease ] || channel=stable
+case \${SUNBIRD_CHANNEL:-} in
+   '') ;;
+   stable | prerelease)
+      if [ "\$SUNBIRD_CHANNEL" != "\$channel" ]; then
+         mkdir -p "\${conf%/*}" &&
+            { grep -v '^ *channel *=' "\$conf" 2>/dev/null; echo "channel=\$SUNBIRD_CHANNEL"; } >"\$conf.\$\$" &&
+            mv -f "\$conf.\$\$" "\$conf"
+      fi
+      channel=\$SUNBIRD_CHANNEL
+      ;;
+   *) echo "Ignoring SUNBIRD_CHANNEL=\$SUNBIRD_CHANNEL, which is neither stable nor prerelease." >&2 ;;
+esac
+unset SUNBIRD_CHANNEL
+base=\$site
+[ "\$channel" = prerelease ] && base=\$site/prerelease
+# Prerelease loaders carry -pre. in their version, so a loader from the other
+# channel is replaced even with updates off.
+case \$(cat "\$home/version" 2>/dev/null) in
+   *-pre.*) have=prerelease ;;
+   *) have=stable ;;
+esac
 manifest= version=
-if [ "\${1:-}" = --update ] || ! loader_fits ||
+if [ "\${1:-}" = --update ] || ! loader_fits || [ "\$have" != "\$channel" ] ||
    ! grep -qx 'auto_update=false' "\$conf" 2>/dev/null; then
-   manifest=\$(fetch --max-time 5 "\$site/version.json")
+   manifest=\$(fetch --max-time 5 "\$base/version.json")
    version=\$(printf '%s\\n' "\$manifest" | sed -n 's/.*"loader": *"\([^"]*\)".*/\1/p')
 fi
 # A changed installer on the site rewrites this launcher, and the new one
@@ -179,7 +227,7 @@ if [ -n "\$crc" ] && [ "\${1:-}" != --update ] && [ -z "\${SUNBIRD_SELF_UPDATED:
    [ -w "\$app/Contents" ] && [ -w "\$app/Contents/MacOS" ] &&
    [ "\$crc" != "\$(cat "\$home/installer.crc" 2>/dev/null)" ]; then
    tmp=\$(mktemp "\$home/installer.XXXXXX")
-   if fetch --max-time 30 -o "\$tmp" "\$site/plugins/sunbird-macos.sh" &&
+   if fetch --max-time 30 -o "\$tmp" "\$base/plugins/sunbird-macos.sh" &&
       [ "\$(head -c 9 "\$tmp")" = '#!/bin/sh' ] && [ "\$(crc32 "\$tmp")" = "\$crc" ] &&
       SUNBIRD_SITE=\$site sh "\$tmp" --launcher-only "\$discord" >/dev/null 2>&1; then
       rm -f "\$tmp"
@@ -193,7 +241,7 @@ if [ -n "\$version" ] && { ! loader_fits || [ "\$version" != "\$(cat "\$home/ver
    # captive portal's page must never replace it.
    want=\$(printf '%s\\n' "\$manifest" | sed -n "s/.*\"libphoenix-macos-\$arch.dylib\": *\([0-9]*\).*/\1/p")
    tmp=\$(mktemp "\$home/libphoenix.dylib.XXXXXX")
-   if fetch --max-time 60 -o "\$tmp" "\$site/plugins/libphoenix-macos-\$arch.dylib" &&
+   if fetch --max-time 60 -o "\$tmp" "\$base/plugins/libphoenix-macos-\$arch.dylib" &&
       [ -n "\$want" ] && [ "\$(crc32 "\$tmp")" = "\$want" ]; then
       mv "\$tmp" "\$home/libphoenix.dylib"
       echo "\$version" >"\$home/version"
@@ -387,9 +435,9 @@ if [ -n "$launcher_only" ] && [ -f "$home/libphoenix.dylib" ]; then
 fi
 # First download now, so a missing network shows up here rather than as a
 # Discord without Sunbird.
-echo "Downloading Sunbird..."
+echo "Downloading Sunbird${channel:+ ($channel)}..."
 rm -f "$home/version"
-"$app/Contents/MacOS/sunbird" --update
+SUNBIRD_CHANNEL=$channel "$app/Contents/MacOS/sunbird" --update
 if [ -f "$home/libphoenix.dylib" ]; then
    echo "Sunbird is installed at $app. Quit Discord, then open Sunbird from there or Spotlight."
 else

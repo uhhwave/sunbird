@@ -1,7 +1,10 @@
 //! `phoenix.commands` on desktop: the commands [`crate::commands`] lists in
 //! Discord's `/` list, and running them when picked or typed out.
 
-use phoenix_runtime::js::restart_budget;
+use phoenix_runtime::{
+   CommandOutcome,
+   js::restart_budget,
+};
 use rquickjs::{
    Array,
    CatchResultExt,
@@ -172,8 +175,11 @@ pub fn run(ctx: &Ctx<'_>, name: &str, args: &str, channel: &str) -> Outcome {
          std::thread::spawn(move || phoenix_runtime::debug::send(&channel));
          return Outcome::Nothing;
       }
-      if phoenix_runtime::wasm::imports::run_command(name, args, Some(channel)) {
-         return Outcome::Nothing;
+      if let Some(outcome) = phoenix_runtime::wasm::commands::run(name, args, channel.parse().ok()) {
+         return match outcome {
+            CommandOutcome::Send(text) => Outcome::Send(text),
+            CommandOutcome::Nothing => Outcome::Nothing,
+         };
       }
       return Outcome::Unknown;
    };
@@ -206,14 +212,27 @@ pub fn run(ctx: &Ctx<'_>, name: &str, args: &str, channel: &str) -> Outcome {
 /// Runs a command picked from Discord's list, then sends what it returns
 /// through the `onSend` hooks as the user's message.
 pub fn run_and_send(name: &str, args: &str, channel: &str) {
-   let Some(text) = phoenix_runtime::engine().and_then(|engine| {
-      engine.with(|ctx| {
-         let Outcome::Send(text) = run(&ctx, name, args, channel) else {
-            return None;
-         };
-         ui::intercept_text(&ctx, channel, text)
-      })
-   }) else {
+   let js_outcome = phoenix_runtime::engine().map_or(Outcome::Unknown, |engine| {
+      engine.with(|ctx| run(&ctx, name, args, channel))
+   });
+   let text = match js_outcome {
+      Outcome::Send(text) => Some(text),
+      Outcome::Nothing => None,
+      Outcome::Unknown => {
+         match phoenix_runtime::wasm::commands::run(name, args, channel.parse().ok()) {
+            Some(CommandOutcome::Send(text)) => Some(text),
+            Some(CommandOutcome::Nothing) | None => None,
+         }
+      },
+   };
+   let Some(text) = text else {
+      return;
+   };
+   let text = match phoenix_runtime::engine() {
+      Some(engine) => engine.with(|ctx| ui::intercept_text(&ctx, channel, text)),
+      None => Some(text),
+   };
+   let Some(text) = text.and_then(|text| phoenix_runtime::wasm_on_send(text, Some(channel))) else {
       return;
    };
    let Ok(body) = serde_json::to_vec(&Message { content: &text }) else {

@@ -5,7 +5,10 @@ use std::sync::{
    OnceLock,
 };
 
-use phoenix_runtime::update;
+use phoenix_runtime::update::{
+   self,
+   Channel,
+};
 
 use super::{
    Action,
@@ -197,6 +200,7 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
          action,
       ),
    );
+   card = b.push_div(b.push_div(card, b.divider()), channel_row(b));
    #[cfg(any(windows, target_os = "linux"))]
    {
       card = b.push_div(b.push_div(card, b.divider()), discord_row(b));
@@ -206,6 +210,67 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
    }
    card = b.push_div(b.push_div(card, b.divider()), server_row(b));
    card
+}
+
+/// The Stable/Prerelease switch. The launcher fetches the chosen channel's
+/// loader when it next starts Discord, and this run keeps the channel it
+/// started with until then, so a switch shows a restart.
+fn channel_row(b: &Builder) -> RawDiv {
+   let chosen = crate::config::load().channel;
+   let active = update::channel();
+   let desc = match (chosen, active) {
+      (Channel::Stable, Channel::Stable) => {
+         "Get Sunbird builds from the prerelease branch before they reach a release. They can \
+          break: if one won't start, run Sunbird's installer or launcher with --channel stable."
+            .to_owned()
+      },
+      (Channel::Prerelease, Channel::Prerelease) => {
+         format!(
+            "On the prerelease channel (build {}). Turn this off to go back to Stable.",
+            update::VERSION
+         )
+      },
+      _ => {
+         format!(
+            "On {} until Discord restarts, then {}.",
+            active.label(),
+            chosen.label()
+         )
+      },
+   };
+   let switch = b.switch_row(
+      "sunbird-prerelease",
+      "Prerelease Channel",
+      Some(&desc),
+      chosen == Channel::Prerelease,
+      Action::SetStartupSetting(|config, on| {
+         config.channel = if on {
+            Channel::Prerelease
+         } else {
+            Channel::Stable
+         };
+      }),
+   );
+   if chosen == active {
+      return switch;
+   }
+   let mut stack = b.v_stack(8.0);
+   stack = b.push_div(stack, switch);
+   b.push_div(
+      stack,
+      b.action_row(
+         "sunbird-channel-restart",
+         "Restart Needed",
+         &format!(
+            "The launcher fetches Sunbird from {} when it starts Discord again.",
+            chosen.label()
+         ),
+         "Restart Discord",
+         BtnVariant::Primary,
+         BtnSize::Medium,
+         Action::RestartSunbird,
+      ),
+   )
 }
 
 /// Asks for explicit confirmation before enabling Sunbird Developer Mode.

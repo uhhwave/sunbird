@@ -32,6 +32,8 @@ jobs:
     runs-on: macos-26
     env:
       IPHONEOS_DEPLOYMENT_TARGET: '18.0'
+      # The site's prerelease channel (site.yml, crates/runtime/build.rs).
+      SUNBIRD_PRERELEASE: ${{ github.ref == 'refs/heads/prerelease' && github.run_number || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

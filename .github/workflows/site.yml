@@ -1,11 +1,19 @@
 name: site
+# Builds one update channel and deploys it beside the other: a push to main
+# builds stable at the site's root, a push to prerelease (prerelease.yml)
+# builds prerelease under /prerelease/.
 on:
   workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  CHANNEL: ${{ github.ref == 'refs/heads/prerelease' && 'prerelease' || 'stable' }}
+  # crates/runtime/build.rs appends -pre.<run> to prerelease builds' version,
+  # so they never match stable or another prerelease run.
+  SUNBIRD_PRERELEASE: ${{ github.ref == 'refs/heads/prerelease' && github.run_number || '' }}
 concurrency:
-  group: site
+  group: site-${{ github.ref == 'refs/heads/prerelease' && 'prerelease' || 'stable' }}
   cancel-in-progress: false
 jobs:
   ios:
@@ -145,6 +153,10 @@ jobs:
           cp scripts/sunbird-linux.sh web/plugins/sunbird-linux.sh
           cp scripts/sunbird-macos.sh web/plugins/sunbird-macos.sh
           cp scripts/install-discord.sh web/plugins/install-discord.sh
+      # Prereleases have no GitHub release to serve their Windows launchers,
+      # so version.json lists none and Windows keeps the stable launcher.
+      - if: env.CHANNEL == 'prerelease'
+        run: rm web/plugins/sunbird-windows-*.exe
       - run: gh release download v0.5.1 --repo sunbird-tools/sunbird --dir web/plugins --pattern 'libphoenix-arm*.so'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -159,7 +171,8 @@ jobs:
       # Google Safe Browsing flagged the whole site for serving the unsigned
       # Windows launchers, so until they are signed they ship as release assets
       # only. version.json above keeps their CRCs.
-      - run: |
+      - if: env.CHANNEL == 'stable'
+        run: |
           version=$(nix run nixpkgs#fq -- -r .workspace.package.version Cargo.toml)
           if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null; then
             gh release upload "v$version" --clobber --repo "$GITHUB_REPOSITORY" \
@@ -170,23 +183,42 @@ jobs:
           rm web/plugins/sunbird-windows-*.exe
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: |
-          mkdir -p dist
-          touch dist/.nojekyll
-          cp -r web/pkg web/plugins web/version.json dist/
-          tar czf dist/site.tar.gz -C web pkg plugins version.json
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: dist
+          name: pages-${{ env.CHANNEL }}
+          path: |
+            web/pkg
+            web/plugins
+            web/version.json
+          if-no-files-found: error
   deploy:
     needs: build
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pages: write
       id-token: write
+    # Each deploy publishes both channels, reading the other from the live
+    # site, so deploys from main and prerelease take turns.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pages-${{ env.CHANNEL }}
+          path: built
+      - run: sh scripts/assemble-site.sh "$CHANNEL" built dist
+        env:
+          NONCE: ${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: dist
       - id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
