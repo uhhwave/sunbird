@@ -38,7 +38,7 @@ const MAX_LINKS: usize = 3;
 /// How much of the linked message's text a card carries.
 const BODY_MAX: usize = 500;
 /// The widest a preview picture draws, in pixels.
-const IMAGE_MAX_WIDTH: u32 = 480;
+const IMAGE_MAX_WIDTH: u32 = 288;
 
 /// A Discord message link found in `text`: its guild, channel, message
 /// and the text as written.
@@ -177,15 +177,15 @@ fn container(gap: Space, align: Align, style: CardStyle) -> CardContainer {
    }
 }
 
-/// The card's own chrome: a raised, bordered box capped at chat width.
+/// The card's own chrome: a translucent raised box capped at chat width.
 fn card_style() -> CardStyle {
    CardStyle {
       padding: 10,
-      background: Some(0xFF2B_2D31),
+      background: Some(0xB22B_2D31),
       border_color: Some(0xFF3F_4147),
       border_width: 1,
-      radius: 8,
-      max_width: Some(560),
+      radius: 10,
+      max_width: Some(360),
    }
 }
 
