@@ -49,12 +49,19 @@ jobs:
           path: ios-sdk-source
           sparse-checkout: iPhoneOS26.5.sdk
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: theos/theos
+          path: theos
+          submodules: recursive
+          persist-credentials: false
       - name: Install Linux Theos toolchain and SDK
+        # Theos's installer queries api.github.com for an SDK we replace anyway,
+        # so install the same pieces directly and keep the build off that limit.
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential llvm
-          curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos -o "$RUNNER_TEMP/install-theos"
-          printf 'y\n' | env -u CI bash "$RUNNER_TEMP/install-theos"
+          sudo apt-get install -y build-essential llvm libtinfo6 xz-utils
+          curl -fsSL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz | tar -xJ -C "$THEOS/toolchain/"
           mkdir -p "$THEOS/sdks"
           cp -a ios-sdk-source/iPhoneOS26.5.sdk "$THEOS/sdks/"
           test -f "$THEOS/sdks/iPhoneOS26.5.sdk/SDKSettings.json"
