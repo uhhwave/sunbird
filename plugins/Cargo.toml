@@ -51,6 +51,7 @@ members  = [
   "valid-user",
   "view-icons",
   "view-raw",
+  "message-logger-enhanced",
   "message-link-embeds",
   "force-download",
   "keep-everything",

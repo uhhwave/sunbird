@@ -49,6 +49,7 @@ page.
 | KeepEverything | Equicord `keepEverything` | ported | `plugins/keep-everything`, wasm, drops delete events locally so received messages stay visible on this client |
 | ForceDownload | Vencord `forceDownload` | ported | `plugins/force-download`, wasm, message action that opens or copies attachment links with the download flag |
 | MessageLinkEmbeds | Equicord `messageLinkEmbeds` | ported | `plugins/message-link-embeds`, wasm, fetches linked messages and enqueues them as embeds on the posting message |
+| MessageLoggerEnhanced | Equicord `messageLoggerEnhanced` | ported | `plugins/message-logger-enhanced`, wasm, deleted and edited messages kept with cards, tint, and a local-remove action; replaces the external message-logger when enabled |
 
 ## Skipped
 

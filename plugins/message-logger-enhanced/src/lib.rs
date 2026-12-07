@@ -1,0 +1,657 @@
+//! Deleted and edited message history, drawn as cards under the message
+//! itself. Port of Equicord's MessageLoggerEnhanced (GPL-3.0).
+
+use std::{
+   cell::RefCell,
+   collections::{
+      BTreeMap,
+      HashSet,
+   },
+};
+
+use exports::sunbird::plugin::rewrite_handler;
+use sunbird::plugin::{
+   entities::Message,
+   gateway::{
+      Filter,
+      Payload,
+      Subscription,
+      subscribe,
+   },
+   host::{
+      current_user,
+      defer,
+      now,
+   },
+   json::Value,
+   rewrite::{
+      enqueue,
+      intercept,
+   },
+   storage,
+   ui::{
+      Align,
+      CardItem,
+      CardLeaf,
+      CardStyle,
+      Decorator,
+      Image as UiImage,
+      MessageCard,
+      Space,
+      Stack,
+      Text as UiText,
+      TextStyle,
+      add_message_action,
+      add_message_card,
+      decorate,
+      MessageAction,
+      Choice,
+      Action,
+      Rendered,
+   },
+};
+use sunbird_sdk::{
+   Decoration,
+   Event,
+};
+
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "keepDeleted",
+      title = "Keep deleted messages",
+      description = "Keep deleted messages, marked in red",
+      default = true
+   )]
+   keep_deleted: bool,
+   #[setting(
+      key = "keepEdits",
+      title = "Keep edit history",
+      description = "Show earlier versions under edited messages",
+      default = true
+   )]
+   keep_edits: bool,
+   #[setting(
+      key = "ignoreBots",
+      title = "Ignore bots",
+      description = "Skip messages sent by bots",
+      default = true
+   )]
+   ignore_bots: bool,
+   #[setting(
+      key = "ignoreSelf",
+      title = "Ignore my messages",
+      description = "Skip edits and deletes of messages you sent",
+      default = false
+   )]
+   ignore_self: bool,
+   #[setting(
+      key = "ignoreUsers",
+      title = "Ignored users",
+      description = "User IDs separated by commas or spaces",
+      default = ""
+   )]
+   ignore_users: String,
+   #[setting(
+      key = "ignoreChannels",
+      title = "Ignored channels",
+      description = "Channel IDs separated by commas or spaces",
+      default = ""
+   )]
+   ignore_channels: String,
+   #[setting(
+      key = "ignoreGuilds",
+      title = "Ignored servers",
+      description = "Server IDs separated by commas or spaces",
+      default = ""
+   )]
+   ignore_guilds: String,
+   #[setting(
+      key = "keepAcrossRestarts",
+      title = "Keep history across restarts",
+      description = "Save deleted messages on this device. Turning it off erases what was saved",
+      default = false
+   )]
+   keep_across_restarts: bool,
+   #[setting(
+      key = "daysToKeep",
+      title = "Days to keep saved history",
+      description = "0 keeps it until newer history pushes it out",
+      default = 30.0
+   )]
+   days_to_keep: f64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
+enum Hook {
+   Listen,
+   Delete,
+   DeleteBulk,
+   Sweep,
+   Card,
+   Tint,
+   Remove,
+}
+
+const RED: u32 = 0xFFFF_3B30;
+const YELLOW: u32 = 0xFFFE_E75C;
+const STORE_KEY: &str = "deleted";
+const SNAPSHOT_MAX: usize = 2000;
+const DELETED_MAX: usize = 500;
+const IMAGE_MAX_WIDTH: u32 = 288;
+
+#[derive(Clone)]
+struct Snapshot {
+   content: String,
+   author: String,
+   author_id: u64,
+   channel: u64,
+   guild: Option<u64>,
+   bot: bool,
+   attachments: Vec<KeptAttachment>,
+}
+
+#[derive(Clone, PartialEq, Eq, sunbird_sdk::ToJson)]
+struct KeptAttachment {
+   url: String,
+   width: u32,
+   height: u32,
+}
+
+#[derive(Clone, sunbird_sdk::ToJson)]
+struct DeletedRecord {
+   id: String,
+   channel: String,
+   author: String,
+   content: String,
+   time: u64,
+   attachments: Vec<KeptAttachment>,
+}
+
+thread_local! {
+   static SNAPSHOTS: RefCell<BTreeMap<u64, Snapshot>> = const { RefCell::new(BTreeMap::new()) };
+   static PENDING: RefCell<BTreeMap<u64, Snapshot>> = const { RefCell::new(BTreeMap::new()) };
+   static DELETED: RefCell<BTreeMap<u64, DeletedRecord>> = const { RefCell::new(BTreeMap::new()) };
+   static CARDS: RefCell<BTreeMap<u64, Vec<CardItem>>> = const { RefCell::new(BTreeMap::new()) };
+   static SUBSCRIPTIONS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
+   static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
+   static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
+   static CARD: RefCell<Option<MessageCard>> = const { RefCell::new(None) };
+   static TINTER: RefCell<Option<Decorator>> = const { RefCell::new(None) };
+}
+
+fn ids(text: &str) -> HashSet<u64> {
+   text.split(|char: char| char.is_whitespace() || char == ',')
+      .filter_map(|part| part.parse().ok())
+      .collect()
+}
+
+fn ignored(snapshot: &Snapshot) -> bool {
+   let options = Options::load();
+   if options.ignore_bots && snapshot.bot {
+      return true;
+   }
+   if options.ignore_self && current_user() == Some(snapshot.author_id) {
+      return true;
+   }
+   ids(&options.ignore_users).contains(&snapshot.author_id)
+      || ids(&options.ignore_channels).contains(&snapshot.channel)
+      || snapshot
+         .guild
+         .is_some_and(|guild| ids(&options.ignore_guilds).contains(&guild))
+}
+
+fn text_of(value: &Value, key: &str) -> Option<String> {
+   value.get(key).and_then(|field| field.text())
+}
+
+fn snapshot_of(json: &Value) -> Option<(u64, Snapshot)> {
+   let id = json.get("id")?.unsigned()?;
+   let channel = json.get("channel_id")?.unsigned()?;
+   let author = json.get("author");
+   let author_id = author.as_ref().and_then(|author| author.get("id")).and_then(|id| id.unsigned()).unwrap_or(0);
+   let name = author
+      .as_ref()
+      .and_then(|author| text_of(author, "global_name").filter(|name| !name.is_empty()))
+      .or_else(|| author.as_ref().and_then(|author| text_of(author, "username")))
+      .unwrap_or_else(|| "Unknown".to_owned());
+   let bot = author
+      .as_ref()
+      .and_then(|author| author.get("bot"))
+      .and_then(|bot| bot.boolean())
+      .unwrap_or(false);
+   let attachments = json
+      .get("attachments")
+      .map_or_else(Vec::new, |list| list.items())
+      .into_iter()
+      .filter_map(|attachment| {
+         let url = text_of(&attachment, "proxy_url")
+            .filter(|url| !url.is_empty())
+            .or_else(|| text_of(&attachment, "url"))?;
+         let width = u32::try_from(attachment.get("width")?.unsigned()?).ok()?;
+         let height = u32::try_from(attachment.get("height")?.unsigned()?).ok()?;
+         (width > 0 && height > 0).then_some(KeptAttachment { url, width, height })
+      })
+      .collect();
+   Some((
+      id,
+      Snapshot {
+         content: text_of(json, "content").unwrap_or_default(),
+         author: name,
+         author_id,
+         channel,
+         guild: json.get("guild_id").and_then(|guild| guild.unsigned()),
+         bot,
+         attachments,
+      },
+   ))
+}
+
+fn container(gap: Space, align: Align, style: CardStyle) -> sunbird::plugin::ui::CardContainer {
+   sunbird::plugin::ui::CardContainer {
+      stack: Stack {
+         gap,
+         align,
+         wrap: false,
+      },
+      style,
+   }
+}
+
+fn box_style(background: u32, border: u32) -> CardStyle {
+   CardStyle {
+      padding: 10,
+      background: Some(background),
+      border_color: Some(border),
+      border_width: 1,
+      radius: 8,
+      max_width: Some(480),
+   }
+}
+
+fn clock(ms: u64) -> String {
+   format!("{:02}:{:02}", (ms / 3_600_000) % 24, (ms / 60_000) % 60)
+}
+
+fn scaled(width: u32, height: u32) -> (u32, u32) {
+   if width > IMAGE_MAX_WIDTH {
+      (
+         IMAGE_MAX_WIDTH,
+         (u64::from(height) * u64::from(IMAGE_MAX_WIDTH) / u64::from(width)) as u32,
+      )
+   } else {
+      (width, height)
+   }
+}
+
+fn image_items(items: &mut Vec<CardItem>, attachments: &[KeptAttachment], depth: u32) {
+   for attachment in attachments {
+      let (width, height) = scaled(attachment.width, attachment.height);
+      items.push(CardItem {
+         depth,
+         node: CardLeaf::Image(UiImage {
+            url: attachment.url.clone(),
+            width,
+            height,
+         }),
+      });
+   }
+}
+
+fn deleted_card(record: &DeletedRecord) -> Vec<CardItem> {
+   let mut items = vec![CardItem {
+      depth: 0,
+      node: CardLeaf::Column(container(
+         Space::Sm,
+         Align::Start,
+         box_style(0x33FF_3B30, RED),
+      )),
+   }];
+   items.push(CardItem {
+      depth: 1,
+      node: CardLeaf::Text(UiText {
+         value: format!("Deleted · {}", clock(record.time)),
+         style: TextStyle::Label,
+         color: Some(RED),
+      }),
+   });
+   items.push(CardItem {
+      depth: 1,
+      node: CardLeaf::Text(UiText {
+         value: record.author.clone(),
+         style: TextStyle::Muted,
+         color: None,
+      }),
+   });
+   for line in record.content.lines() {
+      items.push(CardItem {
+         depth: 1,
+         node: CardLeaf::Text(UiText {
+            value: line.to_owned(),
+            style: TextStyle::Body,
+            color: None,
+         }),
+      });
+   }
+   image_items(&mut items, &record.attachments, 1);
+   items
+}
+
+fn edited_card(old: &Snapshot, removed: &[KeptAttachment]) -> Vec<CardItem> {
+   let mut items = vec![CardItem {
+      depth: 0,
+      node: CardLeaf::Column(container(
+         Space::Sm,
+         Align::Start,
+         box_style(0x26FE_E75C, YELLOW),
+      )),
+   }];
+   items.push(CardItem {
+      depth: 1,
+      node: CardLeaf::Text(UiText {
+         value: "Edited".to_owned(),
+         style: TextStyle::Label,
+         color: Some(YELLOW),
+      }),
+   });
+   for line in old.content.lines() {
+      items.push(CardItem {
+         depth: 1,
+         node: CardLeaf::Text(UiText {
+            value: line.to_owned(),
+            style: TextStyle::Muted,
+            color: None,
+         }),
+      });
+   }
+   image_items(&mut items, removed, 1);
+   items
+}
+
+fn save_deleted() {
+   if !Options::load().keep_across_restarts {
+      return;
+   }
+   let records: Vec<DeletedRecord> = DELETED.with_borrow(|deleted| deleted.values().cloned().collect());
+   let _ = storage::set(STORE_KEY, &records.as_slice().to_json());
+}
+
+fn load_deleted() {
+   if !Options::load().keep_across_restarts {
+      return;
+   }
+   let Some(raw) = storage::get(STORE_KEY) else {
+      return;
+   };
+   let Some(list) = Value::parse(&raw) else {
+      return;
+   };
+   let days = Options::load().days_to_keep;
+   let cutoff = if days > 0.0 {
+      now().saturating_sub((days * 86_400_000.0) as u64)
+   } else {
+      0
+   };
+   for item in list.items() {
+      let (Some(id_text), Some(time)) = (
+         text_of(&item, "id"),
+         item.get("time").and_then(|time| time.unsigned()),
+      ) else {
+         continue;
+      };
+      let Ok(id) = id_text.parse::<u64>() else {
+         continue;
+      };
+      if time < cutoff {
+         continue;
+      }
+      let attachments = item
+         .get("attachments")
+         .map_or_else(Vec::new, |list| list.items())
+         .into_iter()
+         .filter_map(|entry| {
+            Some(KeptAttachment {
+               url: text_of(&entry, "url")?,
+               width: u32::try_from(entry.get("width")?.unsigned()?).ok()?,
+               height: u32::try_from(entry.get("height")?.unsigned()?).ok()?,
+            })
+         })
+         .collect();
+      let record = DeletedRecord {
+         id: id_text,
+         channel: text_of(&item, "channel").unwrap_or_default(),
+         author: text_of(&item, "author").unwrap_or_default(),
+         content: text_of(&item, "content").unwrap_or_default(),
+         time,
+         attachments,
+      };
+      let card = deleted_card(&record);
+      DELETED.with_borrow_mut(|deleted| {
+         deleted.insert(id, record);
+      });
+      CARDS.with_borrow_mut(|cards| {
+         cards.insert(id, card);
+      });
+   }
+}
+
+fn cache_snapshot(id: u64, snapshot: Snapshot) {
+   SNAPSHOTS.with_borrow_mut(|snapshots| {
+      if snapshots.len() >= SNAPSHOT_MAX {
+         snapshots.clear();
+      }
+      snapshots.insert(id, snapshot);
+   });
+}
+
+fn invalidate(id: u64) {
+   CARD.with_borrow(|card| {
+      if let Some(card) = card.as_ref() {
+         card.invalidate(Some(id));
+      }
+   });
+   TINTER.with_borrow(|tinter| {
+      if let Some(tinter) = tinter.as_ref() {
+         tinter.invalidate(Some(id));
+      }
+   });
+}
+
+struct MessageLoggerEnhanced;
+
+/// Equicord's MessageLoggerEnhanced: deleted messages stay with a red
+/// card and tint, edits keep their earlier text, and a kept deletion can
+/// be removed locally from its message menu.
+#[sunbird_sdk::plugin(
+   tags: Hook,
+   grants: [gateway, rewrite],
+   settings: Options,
+   description: "Keeps deleted messages and edit history, drawn as cards",
+   version: "0.1.0",
+   author: "uhhwave, port of Equicord MessageLoggerEnhanced",
+   badge: "Port",
+)]
+impl Plugin for MessageLoggerEnhanced {
+   async fn init() -> Result<(), String> {
+      load_deleted();
+      let all = Filter {
+         channel: None,
+         guild: None,
+         author: None,
+      };
+      let subscriptions = vec![
+         subscribe(Hook::Listen.into(), Event::MessageCreate.name(), all)
+            .map_err(|err| format!("{err:?}"))?,
+         subscribe(Hook::Listen.into(), Event::MessageUpdate.name(), all)
+            .map_err(|err| format!("{err:?}"))?,
+      ];
+      SUBSCRIPTIONS.set(subscriptions);
+      let hooks = vec![
+         intercept(Hook::Delete.into(), Event::MessageDelete.name(), all)?,
+         intercept(Hook::DeleteBulk.into(), Event::MessageDeleteBulk.name(), all)?,
+      ];
+      HOOKS.set(hooks);
+      CARD.set(Some(add_message_card(Hook::Card.into(), "below")?));
+      TINTER.set(Some(decorate(Hook::Tint.into(), Decoration::MessageContent.name(), 0)?));
+      let action = MessageAction {
+         row: Choice {
+            label: "Remove locally".to_owned(),
+            icon: None,
+            danger: true,
+         },
+         priority: 0,
+         conditional: true,
+         children: Vec::new(),
+      };
+      ACTION.set(add_message_action(Hook::Remove.into(), &action).ok());
+      Ok(())
+   }
+
+   async fn setting_changed(key: OptionsKey, options: Options) {
+      if key == OptionsKey::KeepAcrossRestarts && !options.keep_across_restarts {
+         DELETED.with_borrow_mut(|deleted| deleted.clear());
+         let _ = storage::set(STORE_KEY, "[]");
+         CARD.with_borrow(|card| {
+            if let Some(card) = card.as_ref() {
+               card.invalidate(None);
+            }
+         });
+         TINTER.with_borrow(|tinter| {
+            if let Some(tinter) = tinter.as_ref() {
+               tinter.invalidate(None);
+            }
+         });
+      }
+   }
+
+   async fn gateway_event(_tag: Hook, payload: &Payload) {
+      let json = payload.json();
+      let Some((id, snapshot)) = snapshot_of(&json) else {
+         return;
+      };
+      if ignored(&snapshot) {
+         return;
+      }
+      let previous = SNAPSHOTS.with_borrow(|snapshots| snapshots.get(&id).cloned());
+      let edited = previous.as_ref().is_some_and(|old| {
+         old.content != snapshot.content || old.attachments != snapshot.attachments
+      });
+      if edited && Options::load().keep_edits {
+         let old = previous.clone().unwrap_or(snapshot.clone());
+         let removed: Vec<KeptAttachment> = old
+            .attachments
+            .iter()
+            .filter(|attachment| !snapshot.attachments.contains(attachment))
+            .cloned()
+            .collect();
+         let card = edited_card(&old, &removed);
+         CARDS.with_borrow_mut(|cards| {
+            cards.insert(id, card);
+         });
+         invalidate(id);
+      }
+      cache_snapshot(id, snapshot);
+   }
+
+   fn rewrite(tag: Hook, payload: &Payload) -> rewrite_handler::Verdict {
+      if !matches!(tag, Hook::Delete | Hook::DeleteBulk) || !Options::load().keep_deleted {
+         return rewrite_handler::Verdict::Keep;
+      }
+      let json = payload.json();
+      let stash = |id: u64| {
+         if let Some(snapshot) = SNAPSHOTS.with_borrow(|snapshots| snapshots.get(&id).cloned())
+            && !ignored(&snapshot)
+         {
+            PENDING.with_borrow_mut(|pending| {
+               pending.insert(id, snapshot);
+            });
+            defer(Hook::Sweep.into(), id);
+            return true;
+         }
+         false
+      };
+      let mut kept = false;
+      if let Some(id) = json.get("id").and_then(|id| id.unsigned()) {
+         kept = stash(id);
+      }
+      for entry in json.get("ids").map_or_else(Vec::new, |list| list.items()) {
+         if let Some(id) = entry.unsigned() {
+            kept = stash(id) || kept;
+         }
+      }
+      if kept {
+         rewrite_handler::Verdict::Drop
+      } else {
+         rewrite_handler::Verdict::Keep
+      }
+   }
+
+   async fn deferred(_tag: Hook, id: u64) {
+      let Some(snapshot) = PENDING.with_borrow_mut(|pending| pending.remove(&id)) else {
+         return;
+      };
+      let record = DeletedRecord {
+         id: id.to_string(),
+         channel: snapshot.channel.to_string(),
+         author: snapshot.author.clone(),
+         content: snapshot.content.clone(),
+         time: now(),
+         attachments: snapshot.attachments.clone(),
+      };
+      let card = deleted_card(&record);
+      DELETED.with_borrow_mut(|deleted| {
+         if deleted.len() >= DELETED_MAX {
+            deleted.clear();
+         }
+         deleted.insert(id, record);
+      });
+      CARDS.with_borrow_mut(|cards| {
+         cards.insert(id, card);
+      });
+      save_deleted();
+      invalidate(id);
+   }
+
+   fn render_card(_tag: Hook, id: u64) -> Option<Vec<CardItem>> {
+      CARDS.with_borrow(|cards| cards.get(&id).cloned())
+   }
+
+   fn render(_tag: Hook, id: u64) -> Option<Rendered> {
+      DELETED.with_borrow(|deleted| {
+         deleted.contains_key(&id).then(|| Rendered {
+            pieces: Vec::new(),
+            tint: Some(RED),
+         })
+      })
+   }
+
+   fn action_visible(_tag: Hook, message: &Message) -> bool {
+      message
+         .id()
+         .is_some_and(|id| DELETED.with_borrow(|deleted| deleted.contains_key(&id)))
+   }
+
+   async fn message_action(_tag: Hook, _child: Option<u32>, message: &Message) {
+      let Some(id) = message.id() else {
+         return;
+      };
+      let channel = DELETED.with_borrow(|deleted| {
+         deleted
+            .get(&id)
+            .and_then(|record| record.channel.parse::<u64>().ok())
+      });
+      let Some(channel) = channel else {
+         return;
+      };
+      let update = format!("{{\"id\":{id},\"channel_id\":{channel}}}");
+      let _ = enqueue(Event::MessageDelete.name(), &update);
+      DELETED.with_borrow_mut(|deleted| {
+         deleted.remove(&id);
+      });
+      CARDS.with_borrow_mut(|cards| {
+         cards.remove(&id);
+      });
+      save_deleted();
+      invalidate(id);
+   }
+}
