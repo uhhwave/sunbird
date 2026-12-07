@@ -199,6 +199,8 @@ struct DeletedRecord {
    content: String,
    time: u64,
    attachments: Vec<KeptAttachment>,
+   /// Earlier versions the message had before this final text.
+   versions: Vec<EditVersion>,
    /// The message as it arrived, replayed on startup so its row returns.
    raw: String,
 }
@@ -398,6 +400,50 @@ fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
          color: None,
       }),
    });
+   for (index, version) in record.versions.iter().enumerate() {
+      items.push(CardItem {
+         depth: 1,
+         node: CardLeaf::Divider,
+      });
+      items.push(CardItem {
+         depth: 1,
+         node: CardLeaf::Text(UiText {
+            value: format!("v{} · {}", index + 1, clock(version.time)),
+            style: TextStyle::Label,
+            color: Some(YELLOW),
+         }),
+      });
+      for line in version.content.lines() {
+         items.push(CardItem {
+            depth: 1,
+            node: CardLeaf::Text(UiText {
+               value: line.to_owned(),
+               style: TextStyle::Muted,
+               color: None,
+            }),
+         });
+      }
+      image_items(
+         &mut items,
+         &version.attachments,
+         1,
+         (f64::from(IMAGE_MAX_WIDTH) * scale).round() as u32,
+      );
+   }
+   if !record.versions.is_empty() {
+      items.push(CardItem {
+         depth: 1,
+         node: CardLeaf::Divider,
+      });
+      items.push(CardItem {
+         depth: 1,
+         node: CardLeaf::Text(UiText {
+            value: format!("final · {}", clock(record.time)),
+            style: TextStyle::Label,
+            color: Some(RED),
+         }),
+      });
+   }
    for line in record.content.lines() {
       items.push(CardItem {
          depth: 1,
@@ -467,6 +513,41 @@ fn edited_card(versions: &[EditVersion], scale: f64) -> Vec<CardItem> {
    items
 }
 
+/// The `versions` list inside a stored record, attachments included.
+fn parse_versions(item: &Value) -> Vec<EditVersion> {
+   item.get("versions")
+      .map_or_else(Vec::new, |list| list.items())
+      .into_iter()
+      .filter_map(|entry| {
+         Some(EditVersion {
+            content: text_of(&entry, "content").unwrap_or_default(),
+            time: entry.get("time")?.unsigned()?,
+            attachments: entry
+               .get("attachments")
+               .map_or_else(Vec::new, |list| list.items())
+               .into_iter()
+               .filter_map(|attachment| {
+                  Some(KeptAttachment {
+                     url: text_of(&attachment, "url")?,
+                     width: attachment
+                        .get("width")
+                        .and_then(|size| size.unsigned())
+                        .and_then(|size| u32::try_from(size).ok())
+                        .unwrap_or(0),
+                     height: attachment
+                        .get("height")
+                        .and_then(|size| size.unsigned())
+                        .and_then(|size| u32::try_from(size).ok())
+                        .unwrap_or(0),
+                     filename: text_of(&attachment, "filename").unwrap_or_default(),
+                  })
+               })
+               .collect(),
+         })
+      })
+      .collect()
+}
+
 fn save_deleted() {
    if !Options::load().keep_across_restarts {
       return;
@@ -508,38 +589,7 @@ fn load_edits() {
       let Ok(id) = id_text.parse::<u64>() else {
          continue;
       };
-      let versions: Vec<EditVersion> = item
-         .get("versions")
-         .map_or_else(Vec::new, |list| list.items())
-         .into_iter()
-         .filter_map(|entry| {
-            Some(EditVersion {
-               content: text_of(&entry, "content").unwrap_or_default(),
-               time: entry.get("time")?.unsigned()?,
-               attachments: entry
-                  .get("attachments")
-                  .map_or_else(Vec::new, |list| list.items())
-                  .into_iter()
-                  .filter_map(|attachment| {
-                     Some(KeptAttachment {
-                        url: text_of(&attachment, "url")?,
-                        width: attachment
-                           .get("width")
-                           .and_then(|size| size.unsigned())
-                           .and_then(|size| u32::try_from(size).ok())
-                           .unwrap_or(0),
-                        height: attachment
-                           .get("height")
-                           .and_then(|size| size.unsigned())
-                           .and_then(|size| u32::try_from(size).ok())
-                           .unwrap_or(0),
-                        filename: text_of(&attachment, "filename").unwrap_or_default(),
-                     })
-                  })
-                  .collect(),
-            })
-         })
-         .collect();
+      let versions = parse_versions(&item);
       if versions.is_empty() {
          continue;
       }
@@ -610,6 +660,7 @@ fn load_deleted() {
          content: text_of(&item, "content").unwrap_or_default(),
          time,
          attachments,
+         versions: parse_versions(&item),
          raw: text_of(&item, "raw").unwrap_or_default(),
       };
       let card = deleted_card(&record, scale());
@@ -850,6 +901,9 @@ impl Plugin for MessageLoggerEnhanced {
          content: snapshot.content.clone(),
          time: now(),
          attachments: snapshot.attachments.clone(),
+         versions: EDIT_HISTORY.with_borrow(|history| {
+            history.get(&id).cloned().unwrap_or_default()
+         }),
          raw: snapshot.raw.clone(),
       };
       let card = deleted_card(&record, scale());
