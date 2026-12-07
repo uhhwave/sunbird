@@ -145,7 +145,7 @@ jobs:
           cp scripts/sunbird-linux.sh web/plugins/sunbird-linux.sh
           cp scripts/sunbird-macos.sh web/plugins/sunbird-macos.sh
           cp scripts/install-discord.sh web/plugins/install-discord.sh
-      - run: gh release download v0.5.1 --repo "$GITHUB_REPOSITORY" --dir web/plugins --pattern 'libphoenix-arm*.so'
+      - run: gh release download v0.5.1 --repo sunbird-tools/sunbird --dir web/plugins --pattern 'libphoenix-arm*.so'
         env:
           GH_TOKEN: ${{ github.token }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
