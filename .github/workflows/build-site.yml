@@ -79,7 +79,8 @@ jobs:
       # really uses, so the C compile needs a real SDK sysroot. The newest
       # mirrored one is 11.3, which also becomes the deployment target. The
       # explicit include path matters because cargo-zigbuild's wrapper keeps
-      # using zig's own headers even when isysroot points at the SDK.
+      # using zig's own headers even when isysroot points at the SDK. The
+      # frameworks and libobjc are resolved from the same SDK at link time.
       - if: matrix.zigbuild
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,6 +104,7 @@ jobs:
           test -f "$SDK/usr/include/mach/mach_vm.h"
           export CFLAGS_aarch64_apple_darwin="-isysroot$SDK -I$SDK/usr/include"
           export CFLAGS_x86_64_apple_darwin="-isysroot$SDK -I$SDK/usr/include"
+          export RUSTFLAGS="-C link-arg=-F$SDK/System/Library/Frameworks -C link-arg=-F$SDK/System/Library/PrivateFrameworks -C link-arg=-L$SDK/usr/lib"
           rustup target add --toolchain ${{ matrix.toolchain }} aarch64-apple-darwin x86_64-apple-darwin
           cargo zigbuild --locked --release -p phoenix-loader --target aarch64-apple-darwin --target x86_64-apple-darwin
           RCODESIGN="$(find "$RUNNER_TEMP" -type f -name rcodesign -perm -u+x -print -quit)"
