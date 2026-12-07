@@ -134,6 +134,20 @@ struct Options {
       default = 1.0
    )]
    scale: f64,
+   #[setting(
+      key = "deletedColor",
+      title = "Deleted color",
+      description = "ARGB hex for deleted cards, their border, and the row tint. RRGGBB also works",
+      default = "FFFF9D94"
+   )]
+   deleted_color: String,
+   #[setting(
+      key = "editColor",
+      title = "Edited color",
+      description = "ARGB hex for edit-history cards and their labels. RRGGBB also works",
+      default = "FFFFE75C"
+   )]
+   edit_color: String,
 }
 
 fn scale() -> f64 {
@@ -151,8 +165,30 @@ enum Hook {
    Remove,
 }
 
-const RED: u32 = 0xFFFF_3B30;
-const YELLOW: u32 = 0xFFFE_E75C;
+/// Parses an ARGB hex setting, falling back when it does not parse.
+fn argb(text: &str, fallback: u32) -> u32 {
+   let text = text.trim().trim_start_matches('#');
+   u32::from_str_radix(text, 16).map_or(fallback, |value| {
+      if text.len() == 6 {
+         value | 0xFF00_0000
+      } else {
+         value
+      }
+   })
+}
+
+fn deleted_accent() -> u32 {
+   argb(&Options::load().deleted_color, 0xFFFF_9D94)
+}
+
+fn edit_accent() -> u32 {
+   argb(&Options::load().edit_color, 0xFFFF_E75C)
+}
+
+/// `color` with its alpha channel replaced by `alpha` (0 to 255).
+fn wash(color: u32, alpha: u32) -> u32 {
+   (color & 0x00FF_FFFF) | (alpha << 24)
+}
 const STORE_KEY: &str = "deleted";
 const EDIT_STORE_KEY: &str = "edits";
 const SNAPSHOT_MAX: usize = 2000;
@@ -391,7 +427,7 @@ fn version_row(items: &mut Vec<CardItem>, index: usize, version: &EditVersion) {
       node: CardLeaf::Text(UiText {
          value: format!("v{}", index + 1),
          style: TextStyle::Label,
-         color: Some(YELLOW),
+         color: Some(edit_accent()),
       }),
    });
    let text = version.content.replace('\n', " ");
@@ -433,7 +469,7 @@ fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
       node: CardLeaf::Column(container(
          Space::Xs,
          Align::Start,
-         box_style(0x33FF_3B30, RED, scale),
+         box_style(wash(deleted_accent(), 0x33), deleted_accent(), scale),
       )),
    }];
    items.push(CardItem {
@@ -445,7 +481,7 @@ fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
       node: CardLeaf::Text(UiText {
          value: format!("Deleted · {}", clock(record.time)),
          style: TextStyle::Label,
-         color: Some(RED),
+         color: Some(deleted_accent()),
       }),
    });
    items.push(CardItem {
@@ -469,7 +505,7 @@ fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
          node: CardLeaf::Text(UiText {
             value: format!("final · {}", clock(record.time)),
             style: TextStyle::Label,
-            color: Some(RED),
+            color: Some(deleted_accent()),
          }),
       });
    }
@@ -490,7 +526,7 @@ fn edited_card(versions: &[EditVersion], scale: f64) -> Vec<CardItem> {
       node: CardLeaf::Column(container(
          Space::Xs,
          Align::Start,
-         box_style(0x26FE_E75C, YELLOW, scale),
+         box_style(wash(edit_accent(), 0x26), edit_accent(), scale),
       )),
    }];
    items.push(CardItem {
@@ -498,7 +534,7 @@ fn edited_card(versions: &[EditVersion], scale: f64) -> Vec<CardItem> {
       node: CardLeaf::Text(UiText {
          value: format!("Edited · {} versions", versions.len()),
          style: TextStyle::Label,
-         color: Some(YELLOW),
+         color: Some(edit_accent()),
       }),
    });
    for (index, version) in versions.iter().enumerate() {
@@ -829,6 +865,45 @@ impl Plugin for MessageLoggerEnhanced {
                tinter.invalidate(None);
             }
          });
+      } else {
+         // Scale and colors are baked into cached cards, so rebuild them.
+         let scale = options.scale.clamp(0.4, 2.0);
+         let deleted_ids: Vec<u64> = DELETED.with_borrow(|deleted| {
+            let records: Vec<(u64, DeletedRecord)> =
+               deleted.iter().map(|(id, record)| (*id, record.clone())).collect();
+            for (id, record) in &records {
+               let card = deleted_card(record, scale);
+               CARDS.with_borrow_mut(|cards| {
+                  cards.insert(*id, card);
+               });
+            }
+            records.into_iter().map(|(id, _)| id).collect()
+         });
+         let edits: Vec<(u64, Vec<EditVersion>)> = EDIT_HISTORY.with_borrow(|history| {
+            history
+               .iter()
+               .map(|(id, versions)| (*id, versions.clone()))
+               .collect()
+         });
+         for (id, versions) in &edits {
+            if deleted_ids.contains(id) {
+               continue;
+            }
+            let card = edited_card(versions, scale);
+            CARDS.with_borrow_mut(|cards| {
+               cards.insert(*id, card);
+            });
+         }
+         CARD.with_borrow(|card| {
+            if let Some(card) = card.as_ref() {
+               card.invalidate(None);
+            }
+         });
+         TINTER.with_borrow(|tinter| {
+            if let Some(tinter) = tinter.as_ref() {
+               tinter.invalidate(None);
+            }
+         });
       }
    }
 
@@ -948,7 +1023,7 @@ impl Plugin for MessageLoggerEnhanced {
       DELETED.with_borrow(|deleted| {
          deleted.contains_key(&id).then(|| Rendered {
             pieces: Vec::new(),
-            tint: Some(0x33FF_3B30),
+            tint: Some(wash(deleted_accent(), 0x33)),
          })
       })
    }

@@ -920,21 +920,20 @@ impl Style {
       }
    }
 
-   /// `Background::LinearGradient`: tag `1`, the angle in degrees at `+8`,
-   /// the stop count at `+16`, and two inline stops (color, offset) from
-   /// `+24` at a 20-byte stride, matching the paint quad layout the theme
-   /// engine reads back.
+   /// `Background::LinearGradient` in GPUI's repr(C) layout: tag `1` (with
+   /// the color space zeroed beside it), the solid color at `+8` unused,
+   /// the angle in degrees at `+24`, and two stops (color, percentage) at
+   /// `+28` with a 20-byte stride.
    pub fn gradient_background(&self, angle: f32, stops: [([f32; 4], f32); 2]) {
       let field = self.at.background;
       if field + 0x48 <= self.at.bytes {
          self.put(field, 1u64);
-         self.put(field + 8, angle);
-         self.put(field + 16, 2u64);
-         self.put(field + 24, [0u64; 5]);
-         self.put(field + 24, stops[0].0);
-         self.put(field + 40, stops[0].1);
-         self.put(field + 44, stops[1].0);
-         self.put(field + 60, stops[1].1);
+         self.put(field + 8, [0u64; 8]);
+         self.put(field + 24, angle);
+         self.put(field + 28, stops[0].0);
+         self.put(field + 44, stops[0].1);
+         self.put(field + 48, stops[1].0);
+         self.put(field + 64, stops[1].1);
       }
    }
 }

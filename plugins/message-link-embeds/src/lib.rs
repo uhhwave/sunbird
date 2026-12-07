@@ -70,6 +70,39 @@ struct Options {
       default = 1.0
    )]
    scale: f64,
+   #[setting(
+      key = "gradientFrom",
+      title = "Gradient top color",
+      description = "ARGB hex for the top of the card gradient, RRGGBB also works",
+      default = "33FFFFFF"
+   )]
+   gradient_from: String,
+   #[setting(
+      key = "gradientTo",
+      title = "Gradient bottom color",
+      description = "ARGB hex for the bottom of the card gradient, RRGGBB also works",
+      default = "14FFFFFF"
+   )]
+   gradient_to: String,
+   #[setting(
+      key = "borderColor",
+      title = "Border color",
+      description = "ARGB hex for the card border, RRGGBB also works",
+      default = "33FFFFFF"
+   )]
+   border_color: String,
+}
+
+/// Parses an ARGB hex setting, falling back when it does not parse.
+fn argb(text: &str, fallback: u32) -> u32 {
+   let text = text.trim().trim_start_matches('#');
+   u32::from_str_radix(text, 16).map_or(fallback, |value| {
+      if text.len() == 6 {
+         value | 0xFF00_0000
+      } else {
+         value
+      }
+   })
 }
 
 fn scale() -> f64 {
@@ -250,18 +283,19 @@ fn container(gap: Space, align: Align, style: CardStyle) -> CardContainer {
    }
 }
 
-/// The card's own chrome: a light translucent gradient wash with a pale
-/// edge, fading top to bottom like frosted acrylic.
+/// The card's own chrome: a translucent gradient wash fading top to
+/// bottom like frosted acrylic, in the configured colors.
 fn card_style(scale: f64) -> CardStyle {
+   let options = Options::load();
    CardStyle {
       padding: (6.0 * scale).round() as u32,
       background: None,
-      border_color: Some(0x33FF_FFFF),
+      border_color: Some(argb(&options.border_color, 0x33FF_FFFF)),
       border_width: 1,
       radius: 10,
       max_width: Some((128.0 * scale).round() as u32),
-      gradient_from: Some(0x33FF_FFFF),
-      gradient_to: Some(0x14FF_FFFF),
+      gradient_from: Some(argb(&options.gradient_from, 0x33FF_FFFF)),
+      gradient_to: Some(argb(&options.gradient_to, 0x14FF_FFFF)),
    }
 }
 
@@ -653,9 +687,10 @@ impl Plugin for MessageLinkEmbeds {
    }
 
    async fn setting_changed(_key: OptionsKey, _options: Options) {
-      // Cached cards keep the style and scale they were fetched with, so a
-      // change redraws every posting message from scratch.
+      // Cached cards keep the style, scale, and colors they were fetched
+      // with, so a change redraws every posting message from scratch.
       CARDS.with_borrow_mut(|cards| cards.clear());
+      backfill().await;
       CARD.with_borrow(|card| {
          if let Some(card) = card.as_ref() {
             card.invalidate(None);
