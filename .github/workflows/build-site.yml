@@ -22,32 +22,40 @@ jobs:
       clippy: false
   # The desktop launchers and loaders. Ubuntu 22.04 links the Linux loaders
   # against an older glibc than Discord's AppImage needs, so they load anywhere
-  # Discord runs, and its arm64 runner builds the arm64 one natively. macos-15
-  # builds the arm64 macOS loader natively and cross-builds the Intel one.
+  # Discord runs, and its arm64 runner builds the arm64 one natively. The macOS
+  # loaders cross-build on Linux with cargo-zigbuild (zig's Mach-O linker),
+  # because the macOS runners keep timing out unacquired; the artifact name
+  # stays desktop-macOS-ARM64 for the assembly step below.
   desktop:
     strategy:
       matrix:
         include:
           - os: windows-latest
             toolchain: stable-x86_64-pc-windows-msvc
+            artifact: desktop-Windows-X64
             files: |
               target/release/phoenix.dll
               target/release/phoenix-inject.exe
           - os: windows-11-arm
             toolchain: stable-aarch64-pc-windows-msvc
+            artifact: desktop-Windows-ARM64
             files: |
               target/release/phoenix.dll
               target/release/phoenix-inject.exe
           - os: ubuntu-22.04
             toolchain: stable
+            artifact: desktop-Linux-X64
             files: target/release/libphoenix.so
           - os: ubuntu-22.04-arm
             toolchain: stable
+            artifact: desktop-Linux-ARM64
             files: target/release/libphoenix.so
-          - os: macos-15
+          - os: ubuntu-22.04
             toolchain: stable
+            zigbuild: true
+            artifact: desktop-macOS-ARM64
             files: |
-              target/release/libphoenix.dylib
+              target/aarch64-apple-darwin/release/libphoenix.dylib
               target/x86_64-apple-darwin/release/libphoenix.dylib
     runs-on: ${{ matrix.os }}
     permissions:
@@ -59,24 +67,33 @@ jobs:
       - run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: site-${{ matrix.os }}
+          key: site-${{ matrix.os }}-${{ matrix.artifact }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - env:
+      - if: ${{ !matrix.zigbuild }}
+        env:
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
           MACOSX_DEPLOYMENT_TARGET: ${{ runner.os == 'macOS' && '13.0' || '' }}
         run: cargo +${{ matrix.toolchain }} build --locked --release -p phoenix-loader ${{ runner.os == 'Windows' && '-p phoenix-inject' || '' }}
-      - if: runner.os == 'macOS'
+      # The macOS loaders cross-build here instead of on a macOS runner.
+      # The linker's signature loads, but AMFI logs a complaint about it, so
+      # both dylibs get an ad-hoc rcodesign signature like codesign gave them.
+      - if: matrix.zigbuild
         env:
           MACOSX_DEPLOYMENT_TARGET: '13.0'
         run: |
-          rustup target add --toolchain ${{ matrix.toolchain }} x86_64-apple-darwin
-          cargo +${{ matrix.toolchain }} build --locked --release -p phoenix-loader --target x86_64-apple-darwin
-      # The linker's signature loads, but AMFI logs a complaint about it.
-      - if: runner.os == 'macOS'
-        run: codesign --force --sign - target/release/libphoenix.dylib target/x86_64-apple-darwin/release/libphoenix.dylib
+          python3 -m pip install --user "cargo-zigbuild==0.24.1"
+          curl -fsSL https://ziglang.org/download/0.15.1/zig-x86_64-linux-0.15.1.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          export PATH="$HOME/.local/bin:$RUNNER_TEMP/zig-x86_64-linux-0.15.1:$PATH"
+          rustup target add --toolchain ${{ matrix.toolchain }} aarch64-apple-darwin x86_64-apple-darwin
+          cargo zigbuild --locked --release -p phoenix-loader --target aarch64-apple-darwin --target x86_64-apple-darwin
+          RCODESIGN="$(find "$RUNNER_TEMP" -type f -name rcodesign -perm -u+x -print -quit)"
+          test -n "$RCODESIGN"
+          "$RCODESIGN" sign target/aarch64-apple-darwin/release/libphoenix.dylib
+          "$RCODESIGN" sign target/x86_64-apple-darwin/release/libphoenix.dylib
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: desktop-${{ runner.os }}-${{ runner.arch }}
+          name: ${{ matrix.artifact }}
           path: ${{ matrix.files }}
           if-no-files-found: error
   android:

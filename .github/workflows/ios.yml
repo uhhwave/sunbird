@@ -1,6 +1,9 @@
 name: ios
 # Builds the iOS loader, `libphoenix.dylib`, for injecting into a decrypted
-# Discord IPA. iOS's SDK only ships with Xcode, so this runs on macOS.
+# Discord IPA. Cross-built on Linux: the iOS SDK comes from a pinned sparse
+# checkout of xybp888/iOS-SDKs and linking uses the Theos Linux iPhone
+# toolchain (clang + ld64), the same setup EeveePrebuilt uses, because the
+# macOS runners keep timing out unacquired. Signing is rcodesign ad-hoc.
 on:
   workflow_dispatch:
     inputs:
@@ -29,15 +32,41 @@ concurrency:
   cancel-in-progress: true
 jobs:
   loader:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     env:
       IPHONEOS_DEPLOYMENT_TARGET: '18.0'
       # The site's prerelease channel (build-site.yml, crates/runtime/build.rs).
       SUNBIRD_PRERELEASE: ${{ github.ref == 'refs/heads/prerelease' && github.run_number || '' }}
+      THEOS: ${{ github.workspace }}/theos
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: xybp888/iOS-SDKs
+          ref: 1b92ff4a8928f582876e1d388d1381c6a0c59eb9
+          path: ios-sdk-source
+          sparse-checkout: iPhoneOS26.5.sdk
+          persist-credentials: false
+      - name: Install Linux Theos toolchain and SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential llvm
+          curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos -o "$RUNNER_TEMP/install-theos"
+          printf 'y\n' | env -u CI bash "$RUNNER_TEMP/install-theos"
+          mkdir -p "$THEOS/sdks"
+          cp -a ios-sdk-source/iPhoneOS26.5.sdk "$THEOS/sdks/"
+          test -f "$THEOS/sdks/iPhoneOS26.5.sdk/SDKSettings.json"
+          test -x "$THEOS/toolchain/linux/iphone/bin/clang"
+      - name: Point Cargo at the cross linker
+        run: |
+          SDK="$THEOS/sdks/iPhoneOS26.5.sdk"
+          {
+            echo "SDKROOT=$SDK"
+            echo "CARGO_TARGET_AARCH64_APPLE_IOS_LINKER=$THEOS/toolchain/linux/iphone/bin/clang"
+            echo "RUSTFLAGS=-C link-arg=-isysroot$SDK -C link-arg=-miphoneos-version-min=18.0 -C link-arg=-Wl,-undefined,dynamic_lookup -C link-arg=-L$SDK/usr/lib/swift -C link-arg=-F$SDK/System/Library/Frameworks -C link-arg=-F$SDK/System/Library/PrivateFrameworks"
+          } >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: aarch64-apple-ios
@@ -50,7 +79,11 @@ jobs:
       - if: inputs.artifact != false
         run: cargo build --release --target aarch64-apple-ios -p phoenix-loader
       - if: inputs.artifact != false
-        run: codesign --force --sign - target/aarch64-apple-ios/release/libphoenix.dylib
+        run: |
+          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          RCODESIGN="$(find "$RUNNER_TEMP" -type f -name rcodesign -perm -u+x -print -quit)"
+          test -n "$RCODESIGN"
+          "$RCODESIGN" sign target/aarch64-apple-ios/release/libphoenix.dylib
       - if: inputs.artifact != false
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
