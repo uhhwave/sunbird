@@ -216,9 +216,9 @@ thread_local! {
    static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
    static CARD: RefCell<Option<MessageCard>> = const { RefCell::new(None) };
-   /// Persisted deletions whose rows replay on the first gateway event,
-   /// once the gateway is pumping (enqueues from init can be dropped).
-   static REPLAY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+   /// Persisted deletions whose rows replay when their channel is open,
+   /// so they land back in their timeline slots instead of all at once.
+   static REPLAY: RefCell<Vec<(u64, String)>> = const { RefCell::new(Vec::new()) };
    static TINTER: RefCell<Option<Decorator>> = const { RefCell::new(None) };
 }
 
@@ -660,6 +660,7 @@ fn load_deleted() {
       };
       let card = deleted_card(&record, scale());
       let raw = record.raw.clone();
+      let channel = record.channel.parse().unwrap_or(0);
       DELETED.with_borrow_mut(|deleted| {
          deleted.insert(id, record);
       });
@@ -669,7 +670,7 @@ fn load_deleted() {
       // The row itself is gone after a restart (the server deleted it and
       // the store purged it), so replay it locally before its card draws.
       if !raw.is_empty() {
-         REPLAY.with_borrow_mut(|replay| replay.push(raw));
+         REPLAY.with_borrow_mut(|replay| replay.push((channel, raw)));
       }
    }
    let count = REPLAY.with_borrow(|replay| replay.len());
@@ -718,6 +719,32 @@ async fn backfill() {
       if let Some((id, snapshot)) = snapshot_of(&json, text) {
          cache_snapshot(id, snapshot);
       }
+   }
+}
+
+/// Replays kept deletions belonging to the open channel, once each.
+fn replay_open() {
+   if REPLAY.with_borrow(|replay| replay.is_empty()) {
+      return;
+   }
+   let Some(open) = sunbird::plugin::ui::current_place().channel else {
+      return;
+   };
+   let ready: Vec<String> = REPLAY.with_borrow_mut(|replay| {
+      let mut ready = Vec::new();
+      let mut keep = Vec::new();
+      for (channel, raw) in replay.drain(..) {
+         if channel == open {
+            ready.push(raw);
+         } else {
+            keep.push((channel, raw));
+         }
+      }
+      *replay = keep;
+      ready
+   });
+   for raw in ready {
+      let _ = enqueue(Event::MessageCreate.name(), &raw);
    }
 }
 
@@ -806,10 +833,7 @@ impl Plugin for MessageLoggerEnhanced {
    }
 
    async fn gateway_event(_tag: Hook, payload: &Payload) {
-      let replay = REPLAY.take();
-      for raw in replay {
-         let _ = enqueue(Event::MessageCreate.name(), &raw);
-      }
+      replay_open();
       let json = payload.json();
       let raw = json.to_text();
       let Some((id, snapshot)) = snapshot_of(&json, raw) else {
@@ -920,6 +944,7 @@ impl Plugin for MessageLoggerEnhanced {
    }
 
    fn render(_tag: Hook, id: u64) -> Option<Rendered> {
+      replay_open();
       DELETED.with_borrow(|deleted| {
          deleted.contains_key(&id).then(|| Rendered {
             pieces: Vec::new(),
