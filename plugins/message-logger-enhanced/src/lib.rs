@@ -151,9 +151,10 @@ enum Hook {
 const RED: u32 = 0xFFFF_3B30;
 const YELLOW: u32 = 0xFFFE_E75C;
 const STORE_KEY: &str = "deleted";
+const EDIT_STORE_KEY: &str = "edits";
 const SNAPSHOT_MAX: usize = 2000;
 const DELETED_MAX: usize = 500;
-const IMAGE_MAX_WIDTH: u32 = 192;
+const IMAGE_MAX_WIDTH: u32 = 144;
 
 #[derive(Clone)]
 struct Snapshot {
@@ -174,6 +175,20 @@ struct KeptAttachment {
    url: String,
    width: u32,
    height: u32,
+   filename: String,
+}
+
+#[derive(Clone, sunbird_sdk::ToJson)]
+struct EditVersion {
+   content: String,
+   time: u64,
+   attachments: Vec<KeptAttachment>,
+}
+
+#[derive(Clone, sunbird_sdk::ToJson)]
+struct StoredEdits {
+   id: String,
+   versions: Vec<EditVersion>,
 }
 
 #[derive(Clone, sunbird_sdk::ToJson)]
@@ -192,6 +207,8 @@ thread_local! {
    static SNAPSHOTS: RefCell<BTreeMap<u64, Snapshot>> = const { RefCell::new(BTreeMap::new()) };
    static PENDING: RefCell<BTreeMap<u64, Snapshot>> = const { RefCell::new(BTreeMap::new()) };
    static DELETED: RefCell<BTreeMap<u64, DeletedRecord>> = const { RefCell::new(BTreeMap::new()) };
+   static EDIT_HISTORY: RefCell<BTreeMap<u64, Vec<EditVersion>>> =
+      const { RefCell::new(BTreeMap::new()) };
    static CARDS: RefCell<BTreeMap<u64, Vec<CardItem>>> = const { RefCell::new(BTreeMap::new()) };
    static SUBSCRIPTIONS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
@@ -251,9 +268,22 @@ fn snapshot_of(json: &Value, raw: String) -> Option<(u64, Snapshot)> {
          let url = text_of(&attachment, "proxy_url")
             .filter(|url| !url.is_empty())
             .or_else(|| text_of(&attachment, "url"))?;
-         let width = u32::try_from(attachment.get("width")?.unsigned()?).ok()?;
-         let height = u32::try_from(attachment.get("height")?.unsigned()?).ok()?;
-         (width > 0 && height > 0).then_some(KeptAttachment { url, width, height })
+         let width = attachment
+            .get("width")
+            .and_then(|size| size.unsigned())
+            .and_then(|size| u32::try_from(size).ok())
+            .unwrap_or(0);
+         let height = attachment
+            .get("height")
+            .and_then(|size| size.unsigned())
+            .and_then(|size| u32::try_from(size).ok())
+            .unwrap_or(0);
+         Some(KeptAttachment {
+            url,
+            width,
+            height,
+            filename: text_of(&attachment, "filename").unwrap_or_default(),
+         })
       })
       .collect();
    Some((
@@ -284,12 +314,12 @@ fn container(gap: Space, align: Align, style: CardStyle) -> sunbird::plugin::ui:
 
 fn box_style(background: u32, border: u32, scale: f64) -> CardStyle {
    CardStyle {
-      padding: (10.0 * scale).round() as u32,
+      padding: (8.0 * scale).round() as u32,
       background: Some(background),
       border_color: Some(border),
       border_width: 1,
       radius: 8,
-      max_width: Some((256.0 * scale).round() as u32),
+      max_width: Some((192.0 * scale).round() as u32),
    }
 }
 
@@ -315,15 +345,31 @@ fn image_items(
    cap: u32,
 ) {
    for attachment in attachments {
-      let (width, height) = scaled(attachment.width, attachment.height, cap);
-      items.push(CardItem {
-         depth,
-         node: CardLeaf::Image(UiImage {
-            url: attachment.url.clone(),
-            width,
-            height,
-         }),
-      });
+      if attachment.width > 0 && attachment.height > 0 {
+         let (width, height) = scaled(attachment.width, attachment.height, cap);
+         items.push(CardItem {
+            depth,
+            node: CardLeaf::Image(UiImage {
+               url: attachment.url.clone(),
+               width,
+               height,
+            }),
+         });
+      } else {
+         let label = if attachment.filename.is_empty() {
+            "Attachment".to_owned()
+         } else {
+            format!("Attachment: {}", attachment.filename)
+         };
+         items.push(CardItem {
+            depth,
+            node: CardLeaf::Text(UiText {
+               value: label,
+               style: TextStyle::Muted,
+               color: None,
+            }),
+         });
+      }
    }
 }
 
@@ -371,7 +417,7 @@ fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
    items
 }
 
-fn edited_card(old: &Snapshot, removed: &[KeptAttachment], scale: f64) -> Vec<CardItem> {
+fn edited_card(versions: &[EditVersion], scale: f64) -> Vec<CardItem> {
    let mut items = vec![CardItem {
       depth: 0,
       node: CardLeaf::Column(container(
@@ -383,27 +429,41 @@ fn edited_card(old: &Snapshot, removed: &[KeptAttachment], scale: f64) -> Vec<Ca
    items.push(CardItem {
       depth: 1,
       node: CardLeaf::Text(UiText {
-         value: "Edited".to_owned(),
+         value: format!("Edited · {} versions", versions.len()),
          style: TextStyle::Label,
          color: Some(YELLOW),
       }),
    });
-   for line in old.content.lines() {
+   for (index, version) in versions.iter().enumerate() {
+      items.push(CardItem {
+         depth: 1,
+         node: CardLeaf::Divider,
+      });
       items.push(CardItem {
          depth: 1,
          node: CardLeaf::Text(UiText {
-            value: line.to_owned(),
-            style: TextStyle::Muted,
-            color: None,
+            value: format!("v{} · {}", index + 1, clock(version.time)),
+            style: TextStyle::Label,
+            color: Some(YELLOW),
          }),
       });
+      for line in version.content.lines() {
+         items.push(CardItem {
+            depth: 1,
+            node: CardLeaf::Text(UiText {
+               value: line.to_owned(),
+               style: TextStyle::Muted,
+               color: None,
+            }),
+         });
+      }
+      image_items(
+         &mut items,
+         &version.attachments,
+         1,
+         (f64::from(IMAGE_MAX_WIDTH) * scale).round() as u32,
+      );
    }
-   image_items(
-      &mut items,
-      removed,
-      1,
-      (f64::from(IMAGE_MAX_WIDTH) * scale).round() as u32,
-   );
    items
 }
 
@@ -413,6 +473,84 @@ fn save_deleted() {
    }
    let records: Vec<DeletedRecord> = DELETED.with_borrow(|deleted| deleted.values().cloned().collect());
    let _ = storage::set(STORE_KEY, &records.as_slice().to_json());
+}
+
+fn save_edits() {
+   if !Options::load().keep_across_restarts {
+      return;
+   }
+   let stored: Vec<StoredEdits> = EDIT_HISTORY.with_borrow(|history| {
+      history
+         .iter()
+         .map(|(id, versions)| StoredEdits {
+            id: id.to_string(),
+            versions: versions.clone(),
+         })
+         .collect()
+   });
+   let _ = storage::set(EDIT_STORE_KEY, &stored.as_slice().to_json());
+}
+
+fn load_edits() {
+   if !Options::load().keep_across_restarts {
+      return;
+   }
+   let Some(raw) = storage::get(EDIT_STORE_KEY) else {
+      return;
+   };
+   let Some(list) = Value::parse(&raw) else {
+      return;
+   };
+   for item in list.items() {
+      let Some(id_text) = text_of(&item, "id") else {
+         continue;
+      };
+      let Ok(id) = id_text.parse::<u64>() else {
+         continue;
+      };
+      let versions: Vec<EditVersion> = item
+         .get("versions")
+         .map_or_else(Vec::new, |list| list.items())
+         .into_iter()
+         .filter_map(|entry| {
+            Some(EditVersion {
+               content: text_of(&entry, "content").unwrap_or_default(),
+               time: entry.get("time")?.unsigned()?,
+               attachments: entry
+                  .get("attachments")
+                  .map_or_else(Vec::new, |list| list.items())
+                  .into_iter()
+                  .filter_map(|attachment| {
+                     Some(KeptAttachment {
+                        url: text_of(&attachment, "url")?,
+                        width: attachment
+                           .get("width")
+                           .and_then(|size| size.unsigned())
+                           .and_then(|size| u32::try_from(size).ok())
+                           .unwrap_or(0),
+                        height: attachment
+                           .get("height")
+                           .and_then(|size| size.unsigned())
+                           .and_then(|size| u32::try_from(size).ok())
+                           .unwrap_or(0),
+                        filename: text_of(&attachment, "filename").unwrap_or_default(),
+                     })
+                  })
+                  .collect(),
+            })
+         })
+         .collect();
+      if versions.is_empty() {
+         continue;
+      }
+      let card = edited_card(&versions, scale());
+      EDIT_HISTORY.with_borrow_mut(|history| {
+         history.insert(id, versions);
+      });
+      CARDS.with_borrow_mut(|cards| {
+         cards.insert(id, card);
+      });
+   }
 }
 
 fn load_deleted() {
@@ -451,8 +589,17 @@ fn load_deleted() {
          .filter_map(|entry| {
             Some(KeptAttachment {
                url: text_of(&entry, "url")?,
-               width: u32::try_from(entry.get("width")?.unsigned()?).ok()?,
-               height: u32::try_from(entry.get("height")?.unsigned()?).ok()?,
+               width: entry
+                  .get("width")
+                  .and_then(|size| size.unsigned())
+                  .and_then(|size| u32::try_from(size).ok())
+                  .unwrap_or(0),
+               height: entry
+                  .get("height")
+                  .and_then(|size| size.unsigned())
+                  .and_then(|size| u32::try_from(size).ok())
+                  .unwrap_or(0),
+               filename: text_of(&entry, "filename").unwrap_or_default(),
             })
          })
          .collect();
@@ -558,6 +705,7 @@ struct MessageLoggerEnhanced;
 impl Plugin for MessageLoggerEnhanced {
    async fn init() -> Result<(), String> {
       load_deleted();
+      load_edits();
       backfill().await;
       let all = Filter {
          channel: None,
@@ -595,7 +743,9 @@ impl Plugin for MessageLoggerEnhanced {
    async fn setting_changed(key: OptionsKey, options: Options) {
       if key == OptionsKey::KeepAcrossRestarts && !options.keep_across_restarts {
          DELETED.with_borrow_mut(|deleted| deleted.clear());
+         EDIT_HISTORY.with_borrow_mut(|history| history.clear());
          let _ = storage::set(STORE_KEY, "[]");
+         let _ = storage::set(EDIT_STORE_KEY, "[]");
          CARD.with_borrow(|card| {
             if let Some(card) = card.as_ref() {
                card.invalidate(None);
@@ -628,16 +778,23 @@ impl Plugin for MessageLoggerEnhanced {
       });
       if edited && Options::load().keep_edits {
          let old = previous.clone().unwrap_or(snapshot.clone());
-         let removed: Vec<KeptAttachment> = old
-            .attachments
-            .iter()
-            .filter(|attachment| !snapshot.attachments.contains(attachment))
-            .cloned()
-            .collect();
-         let card = edited_card(&old, &removed, scale());
+         let versions = EDIT_HISTORY.with_borrow_mut(|history| {
+            let versions = history.entry(id).or_default();
+            versions.push(EditVersion {
+               content: old.content.clone(),
+               time: now(),
+               attachments: old.attachments.clone(),
+            });
+            if versions.len() > 10 {
+               versions.remove(0);
+            }
+            versions.clone()
+         });
+         let card = edited_card(&versions, scale());
          CARDS.with_borrow_mut(|cards| {
             cards.insert(id, card);
          });
+         save_edits();
          invalidate(id);
       }
       cache_snapshot(id, snapshot);

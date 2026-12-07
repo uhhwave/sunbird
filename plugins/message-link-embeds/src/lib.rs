@@ -38,7 +38,7 @@ const MAX_LINKS: usize = 3;
 /// How much of the linked message's text a card carries.
 const BODY_MAX: usize = 500;
 /// The default widest a preview picture draws, in pixels.
-const IMAGE_MAX_WIDTH: u32 = 192;
+const IMAGE_MAX_WIDTH: u32 = 144;
 
 #[derive(sunbird_sdk::Settings)]
 struct Options {
@@ -195,12 +195,12 @@ fn container(gap: Space, align: Align, style: CardStyle) -> CardContainer {
 /// The card's own chrome: a translucent raised box capped at chat width.
 fn card_style(scale: f64) -> CardStyle {
    CardStyle {
-      padding: (10.0 * scale).round() as u32,
+      padding: (8.0 * scale).round() as u32,
       background: Some(0xB22B_2D31),
       border_color: Some(0xFF3F_4147),
       border_width: 1,
       radius: 10,
-      max_width: Some((256.0 * scale).round() as u32),
+      max_width: Some((192.0 * scale).round() as u32),
    }
 }
 
