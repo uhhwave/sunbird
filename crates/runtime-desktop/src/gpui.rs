@@ -2002,7 +2002,14 @@ fn card_element(
             TextStyle::Body => (crate::mana_theme::color_to_hsla(pal.text, None), 11.5),
          };
          let hsla = color.map_or(hsla, argb_to_hsla);
-         div_any(b.text_line(text, hsla, size)?)
+         let mut line = b.text_line(text, hsla, size)?;
+         // A text leaf beside others in a row gives way and wraps instead of
+         // running past the card's edge at its single-line width.
+         style_div(&mut line, |s| {
+            s.length(s.at.min_size[0], gpui_px(0.0));
+            s.float(s.at.flex_shrink, 1.0);
+         });
+         div_any(line)
       },
       CardNode::Image { url, width, height } => {
          with_app(app, || image_any(url, *width as f32, *height as f32, 8.0))
