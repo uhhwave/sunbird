@@ -29,7 +29,11 @@ use sunbird::plugin::{
       register_with_options,
    },
    discord_write::command,
-   host::now,
+   host::{
+      defer,
+      now,
+      sleep,
+   },
    json::{
       Kind,
       Value,
@@ -48,6 +52,7 @@ const SOURCE: &str = "sunbird-custom-rpc";
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
 enum Hook {
    Cmd,
+   Start,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
@@ -367,19 +372,37 @@ impl Plugin for CustomRpc {
       )
       .map_err(|err| format!("customrpc command: {}", err.name()))?;
       COMMAND.set(Some(command));
+      if Options::load().enabled {
+         // At startup the client's command layer may not be kept yet, so
+         // the first apply runs deferred and retries until it is.
+         defer(Hook::Start.into(), 0);
+      }
+      Ok(())
+   }
+
+   async fn deferred(tag: Hook, _id: u64) {
+      if tag != Hook::Start {
+         return;
+      }
       let options = Options::load();
-      if options.enabled {
+      if !options.enabled {
+         return;
+      }
+      for attempt in 0..10 {
          match apply(&options).await {
-            Ok(()) => APPLIED.with_borrow_mut(|applied| *applied = true),
-            Err(err) => {
+            Ok(()) => {
+               APPLIED.with_borrow_mut(|applied| *applied = true);
+               return;
+            },
+            Err(err) if attempt == 9 => {
                write(
                   Level::Warn,
                   &format!("custom-rpc: could not set activity at start: {err}"),
                );
             },
+            Err(_) => sleep(1_000).await,
          }
       }
-      Ok(())
    }
 
    async fn setting_changed(_key: OptionsKey, options: Options) {
