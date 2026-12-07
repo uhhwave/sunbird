@@ -286,7 +286,7 @@ Use `nix run .#patcher` or `nix run .#sigscan` to run either CLI.
 - **Windows desktop:** `.\scripts\dev.ps1 -Desktop` for the dev loop, or `cargo build --release -p phoenix-loader -p phoenix-inject` for `phoenix.dll` and the launcher. CI lints and tests the desktop crates on `windows-latest` (x86-64, MSVC) on every pull request, and builds both binaries with `-C target-feature=+crt-static`.
 - **Linux desktop:** `cargo build --release -p phoenix-loader` (`target/release/libphoenix.so`).
 - **macOS desktop:** `cargo build --release -p phoenix-loader` (`target/release/libphoenix.dylib`).
-- **iOS:** built on macOS with Xcode for `aarch64-apple-ios` (see [`.github/workflows/ios.yml`](.github/workflows/ios.yml)).
+- **iOS:** cross-built on Linux with the Theos iPhone toolchain and a mirrored SDK for `aarch64-apple-ios` (see [`.github/workflows/ios.yml`](.github/workflows/ios.yml)).
 - **Plugins and site assets:** `node web/tools/bundle-plugins.ts` and `nu scripts/site.nu web`.
 
 The site itself lives in [sunbird-tools/site](https://github.com/sunbird-tools/site).
