@@ -71,7 +71,7 @@ pub(super) fn render_tab(
             message,
             b.text_block(
                "Fetching catalog...",
-               "Loading official plugins from assets.sunbird.tools.",
+               "Loading official plugins from uhhwave.github.io.",
             ),
          );
          return b.push_div(root, message);

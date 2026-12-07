@@ -38,7 +38,7 @@ use crate::{
 /// This build's version, `<UTC commit date>-<short hash>` (`build.rs`).
 pub const VERSION: &str = env!("PHOENIX_VERSION");
 pub const SITE: &str = "https://sunbird.tools/";
-pub const ASSETS: &str = "https://assets.sunbird.tools/";
+pub const ASSETS: &str = "https://uhhwave.github.io/sunbird/";
 /// The released Windows launchers. Google Safe Browsing flagged the whole site
 /// for serving them unsigned, so GitHub serves them until they are signed.
 pub const RELEASES: &str = "https://github.com/sunbird-tools/sunbird/releases/latest/download/";

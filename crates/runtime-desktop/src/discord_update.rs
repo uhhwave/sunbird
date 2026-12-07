@@ -863,7 +863,7 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
       State::Unmanaged => {
          (
             "Sunbird updates Discord when it was installed with \
-             `curl -fsSL https://assets.sunbird.tools/plugins/install-discord.sh | sh`. An \
+             `curl -fsSL https://uhhwave.github.io/sunbird/plugins/install-discord.sh | sh`. An \
              AppImage can't be updated in place."
                .to_owned(),
             None,
