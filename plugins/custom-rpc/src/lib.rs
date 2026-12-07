@@ -6,15 +6,19 @@
 //! (the host flattens our args next to the type tag). `source` names the
 //! activity's owner slot: setting an activity replaces only that slot's
 //! activity, and `activity: null` under the same source clears it. The
-//! activity object takes `kind` (0 playing, 1 streaming, 2 listening,
-//! 3 watching, 4 custom, 5 competing), `name`, `state`, `details`, an
-//! `emoji` object, `application_id`, `timestamps` with `start`/`end` in
-//! milliseconds, `assets`, and `buttons` as plain label strings with
-//! their URLs in `metadata.button_urls`.
+//! activity object takes `type` (0 playing, 1 streaming, 2 listening,
+//! 3 watching, 4 custom, 5 competing) and `kind` mirroring it, `name`,
+//! `state`, `details`, an `emoji` object, `application_id`, `url`,
+//! `timestamps` with `start`/`end` in milliseconds, `assets`, and
+//! `buttons` as plain label strings with their URLs in
+//! `metadata.button_urls`.
 //!
-//! One caveat from probing this build: every kind reads back as type 0
-//! in `get_local_presence`, so kind is sent as configured but this
-//! client may publish all of them as playing.
+//! The published type is the `type` field, not `kind`: kind alone always
+//! reads back as playing, while type stores as sent for playing,
+//! streaming, watching, custom, and competing. Listening (type 2) is
+//! the exception: this build's handler drops it in every probed shape,
+//! including sync_id, party, timestamps, and metadata in Spotify's
+//! shape, so the Listening type shows no activity.
 
 use std::cell::RefCell;
 
@@ -74,7 +78,7 @@ struct Options {
    #[setting(
       key = "kind",
       title = "Type",
-      description = "Activity type sent as kind",
+      description = "Activity type (Listening is dropped by this build)",
       default = ActivityKind::Playing
    )]
    kind: ActivityKind,
@@ -120,6 +124,13 @@ struct Options {
       default = ""
    )]
    application_id: String,
+   #[setting(
+      key = "streamUrl",
+      title = "Stream URL",
+      description = "Link shown for the Streaming type",
+      default = ""
+   )]
+   stream_url: String,
    #[setting(
       key = "largeImage",
       title = "Large image",
@@ -233,7 +244,7 @@ fn activity_args(options: &Options) -> String {
    };
    let name = options.name.trim();
    let name = if name.is_empty() { "Custom RPC" } else { name };
-   let mut activity = format!("\"name\":\"{}\",\"kind\":{kind}", escaped(name));
+   let mut activity = format!("\"name\":\"{}\",\"kind\":{kind},\"type\":{kind}", escaped(name));
    if !options.details.trim().is_empty() {
       activity.push_str(&format!(",\"details\":\"{}\"", escaped(options.details.trim())));
    }
@@ -257,6 +268,12 @@ fn activity_args(options: &Options) -> String {
       activity.push_str(&format!(
          ",\"application_id\":\"{}\"",
          escaped(options.application_id.trim())
+      ));
+   }
+   if !options.stream_url.trim().is_empty() {
+      activity.push_str(&format!(
+         ",\"url\":\"{}\"",
+         escaped(options.stream_url.trim())
       ));
    }
    if options.elapsed || options.duration_minutes > 0.0 {
