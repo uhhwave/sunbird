@@ -438,6 +438,10 @@ fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
    }];
    items.push(CardItem {
       depth: 1,
+      node: CardLeaf::Row(container(Space::Xs, Align::Center, plain_style())),
+   });
+   items.push(CardItem {
+      depth: 2,
       node: CardLeaf::Text(UiText {
          value: format!("Deleted · {}", clock(record.time)),
          style: TextStyle::Label,
@@ -445,7 +449,7 @@ fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
       }),
    });
    items.push(CardItem {
-      depth: 1,
+      depth: 2,
       node: CardLeaf::Text(UiText {
          value: record.author.clone(),
          style: TextStyle::Muted,
@@ -469,16 +473,8 @@ fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
          }),
       });
    }
-   for line in record.content.lines() {
-      items.push(CardItem {
-         depth: 1,
-         node: CardLeaf::Text(UiText {
-            value: line.to_owned(),
-            style: TextStyle::Body,
-            color: None,
-         }),
-      });
-   }
+   // The kept row above already shows the final text, so the card does
+   // not repeat it line by line.
    image_items(
       &mut items,
       &record.attachments,
@@ -952,7 +948,7 @@ impl Plugin for MessageLoggerEnhanced {
       DELETED.with_borrow(|deleted| {
          deleted.contains_key(&id).then(|| Rendered {
             pieces: Vec::new(),
-            tint: Some(RED),
+            tint: Some(0x33FF_3B30),
          })
       })
    }
