@@ -39,10 +39,6 @@ enum Hook {
 
 /// How many links in one message become cards.
 const MAX_LINKS: usize = 3;
-/// How much of the linked message's text a card carries.
-const BODY_MAX: usize = 500;
-/// The default widest a preview picture draws, in pixels.
-const IMAGE_MAX_WIDTH: u32 = 96;
 
 /// How a linked message draws: the compact automod embed, or the full
 /// rich card.
@@ -91,6 +87,91 @@ struct Options {
       default = "33FFFFFF"
    )]
    border_color: String,
+   #[setting(
+      key = "radius",
+      title = "Corner radius",
+      description = "Card corner radius in pixels, before the size scale",
+      default = 10.0
+   )]
+   radius: f64,
+   #[setting(
+      key = "padding",
+      title = "Padding",
+      description = "Card inner padding in pixels, before the size scale",
+      default = 6.0
+   )]
+   padding: f64,
+   #[setting(
+      key = "borderWidth",
+      title = "Border width",
+      description = "Card border width in pixels",
+      default = 1.0
+   )]
+   border_width: f64,
+   #[setting(
+      key = "width",
+      title = "Card width",
+      description = "Widest a card draws in pixels, before the size scale",
+      default = 128.0
+   )]
+   width: f64,
+   #[setting(
+      key = "gradientAngle",
+      title = "Gradient angle",
+      description = "Gradient direction in degrees: 90 is top to bottom, 0 is left to right",
+      default = 90.0
+   )]
+   gradient_angle: f64,
+   #[setting(
+      key = "thumbSize",
+      title = "Picture size",
+      description = "Widest a preview picture draws in pixels, before the size scale",
+      default = 96.0
+   )]
+   thumb_size: f64,
+   #[setting(
+      key = "bodyChars",
+      title = "Text length",
+      description = "How much of the linked message text a card carries",
+      default = 500.0
+   )]
+   body_chars: f64,
+   #[setting(
+      key = "authorColor",
+      title = "Author color",
+      description = "ARGB hex for the linked author name. Empty keeps the theme color",
+      default = ""
+   )]
+   author_color: String,
+   #[setting(
+      key = "bodyColor",
+      title = "Body text color",
+      description = "ARGB hex for the linked message text. Empty keeps the theme color",
+      default = ""
+   )]
+   body_color: String,
+   #[setting(
+      key = "mutedColor",
+      title = "Muted text color",
+      description = "ARGB hex for the channel and time line. Empty keeps the theme color",
+      default = ""
+   )]
+   muted_color: String,
+}
+
+/// Parses an optional ARGB hex setting: empty or unparsable means none.
+fn opt_argb(text: &str) -> Option<u32> {
+   let text = text.trim().trim_start_matches('#');
+   if text.is_empty() {
+      return None;
+   }
+   u32::from_str_radix(text, 16).ok().map(|value| {
+      if text.len() == 6 {
+         value | 0xFF00_0000
+      } else {
+         value
+      }
+   })
 }
 
 /// Parses an ARGB hex setting, falling back when it does not parse.
@@ -269,6 +350,7 @@ fn plain() -> CardStyle {
       max_width: None,
       gradient_from: None,
       gradient_to: None,
+      gradient_angle: 0.0,
    }
 }
 
@@ -288,14 +370,15 @@ fn container(gap: Space, align: Align, style: CardStyle) -> CardContainer {
 fn card_style(scale: f64) -> CardStyle {
    let options = Options::load();
    CardStyle {
-      padding: (6.0 * scale).round() as u32,
+      padding: (options.padding * scale).round() as u32,
       background: None,
       border_color: Some(argb(&options.border_color, 0x33FF_FFFF)),
-      border_width: 1,
-      radius: 10,
-      max_width: Some((128.0 * scale).round() as u32),
+      border_width: options.border_width.round() as u32,
+      radius: (options.radius * scale).round() as u32,
+      max_width: Some((options.width * scale).round() as u32),
       gradient_from: Some(argb(&options.gradient_from, 0x33FF_FFFF)),
       gradient_to: Some(argb(&options.gradient_to, 0x14FF_FFFF)),
+      gradient_angle: options.gradient_angle as f32,
    }
 }
 
@@ -310,6 +393,7 @@ fn automod_card(
    image: Option<(String, u32, u32)>,
    scale: f64,
 ) -> Vec<CardItem> {
+   let options = Options::load();
    let mut items = vec![CardItem {
       depth: 0,
       node: CardLeaf::Column(container(Space::Xs, Align::Start, card_style(scale))),
@@ -338,7 +422,7 @@ fn automod_card(
       node: CardLeaf::Text(UiText {
          value: name.to_owned(),
          style: TextStyle::Heading,
-         color: None,
+         color: opt_argb(&options.author_color),
       }),
    });
    let mut sub = match channel {
@@ -354,10 +438,11 @@ fn automod_card(
       node: CardLeaf::Text(UiText {
          value: sub,
          style: TextStyle::Muted,
-         color: None,
+         color: opt_argb(&options.muted_color),
       }),
    });
-   let text = truncate(&body.replace('\n', " "), 160);
+   let limit = ((options.body_chars / 3.0) as usize).max(40);
+   let text = truncate(&body.replace('\n', " "), limit);
    if !text.is_empty() || image.is_some() {
       items.push(CardItem {
          depth: 1,
@@ -369,12 +454,12 @@ fn automod_card(
             node: CardLeaf::Text(UiText {
                value: text,
                style: TextStyle::Body,
-               color: None,
+               color: opt_argb(&options.body_color),
             }),
          });
       }
       if let Some((url, width, height)) = image {
-         let cap = (48.0 * scale).round() as u32;
+         let cap = (options.thumb_size * scale * 0.5).round() as u32;
          let (width, height) = fitted(width, height, cap);
          items.push(CardItem {
             depth: 2,
@@ -420,6 +505,7 @@ fn card_for(
          scale,
       ));
    }
+   let options = Options::load();
    let mut items = vec![CardItem {
       depth: 0,
       node: CardLeaf::Column(container(Space::Xs, Align::Start, card_style(scale))),
@@ -447,7 +533,7 @@ fn card_for(
       node: CardLeaf::Text(UiText {
          value: name,
          style: TextStyle::Heading,
-         color: None,
+         color: opt_argb(&options.author_color),
       }),
    });
    if let Some(channel) = channel {
@@ -456,22 +542,23 @@ fn card_for(
          node: CardLeaf::Text(UiText {
             value: format!("#{channel}"),
             style: TextStyle::Muted,
-            color: None,
+            color: opt_argb(&options.muted_color),
          }),
       });
    }
-   for line in truncate(body.trim(), BODY_MAX).lines() {
+   let limit = (options.body_chars as usize).max(1);
+   for line in truncate(body.trim(), limit).lines() {
       items.push(CardItem {
          depth: 1,
          node: CardLeaf::Text(UiText {
             value: line.to_owned(),
             style: TextStyle::Body,
-            color: None,
+            color: opt_argb(&options.body_color),
          }),
       });
    }
    if let Some((url, width, height)) = image {
-      let cap = (f64::from(IMAGE_MAX_WIDTH) * scale).round() as u32;
+      let cap = (options.thumb_size * scale).round() as u32;
       let (width, height) = if width > cap {
          (
             cap,

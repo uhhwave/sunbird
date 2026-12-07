@@ -299,17 +299,18 @@ pub struct WasmCard {
 }
 
 /// How a card row or column looks. Sizes are pixels, colors 32-bit ARGB.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CardStyle {
-   pub padding:      u32,
-   pub background:   Option<u32>,
-   pub border_color: Option<u32>,
-   pub border_width: u32,
-   pub radius:       u32,
-   pub max_width:    Option<u32>,
-   /// A top-to-bottom gradient in place of `background`, when both stops
-   /// are present.
-   pub gradient:     Option<(u32, u32)>,
+   pub padding:         u32,
+   pub background:      Option<u32>,
+   pub border_color:    Option<u32>,
+   pub border_width:    u32,
+   pub radius:          u32,
+   pub max_width:       Option<u32>,
+   /// A gradient in place of `background`, when both stops are present,
+   /// running at `gradient_angle` degrees (90 is top to bottom).
+   pub gradient:        Option<(u32, u32)>,
+   pub gradient_angle:  f32,
 }
 
 /// One node of what a wasm plugin's message card draws under a message.

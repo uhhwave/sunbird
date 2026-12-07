@@ -75,6 +75,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "card-playground"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "character-counter"
 version = "0.1.0"
 dependencies = [

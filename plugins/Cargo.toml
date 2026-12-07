@@ -76,6 +76,7 @@ members  = [
   "questify",
   "voice-message",
   "voice-indicator",
+  "card-playground",
 ]
 resolver = "3"
 

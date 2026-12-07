@@ -155,6 +155,27 @@ struct Options {
       default = "FFFFE75C"
    )]
    edit_color: String,
+   #[setting(
+      key = "radius",
+      title = "Corner radius",
+      description = "Card corner radius in pixels, before the size scale",
+      default = 8.0
+   )]
+   radius: f64,
+   #[setting(
+      key = "padding",
+      title = "Padding",
+      description = "Card inner padding in pixels, before the size scale",
+      default = 6.0
+   )]
+   padding: f64,
+   #[setting(
+      key = "borderWidth",
+      title = "Border width",
+      description = "Card border width in pixels",
+      default = 1.0
+   )]
+   border_width: f64,
 }
 
 fn scale() -> f64 {
@@ -365,15 +386,17 @@ fn container(gap: Space, align: Align, style: CardStyle) -> sunbird::plugin::ui:
 }
 
 fn box_style(background: u32, border: u32, scale: f64) -> CardStyle {
+   let options = Options::load();
    CardStyle {
-      padding: (6.0 * scale).round() as u32,
+      padding: (options.padding * scale).round() as u32,
       background: Some(background),
       border_color: Some(border),
-      border_width: 1,
-      radius: 8,
+      border_width: options.border_width.round() as u32,
+      radius: (options.radius * scale).round() as u32,
       max_width: Some((160.0 * scale).round() as u32),
       gradient_from: None,
       gradient_to: None,
+      gradient_angle: 0.0,
    }
 }
 
@@ -471,6 +494,7 @@ fn plain_style() -> CardStyle {
       max_width: None,
       gradient_from: None,
       gradient_to: None,
+      gradient_angle: 0.0,
    }
 }
 

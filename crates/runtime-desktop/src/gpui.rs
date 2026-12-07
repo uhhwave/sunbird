@@ -1808,7 +1808,7 @@ fn style_card(div: &mut RawDiv, style: &phoenix_runtime::CardStyle) {
       }
       if let Some((from, to)) = style.gradient {
          s.gradient_background(
-            90.0,
+            style.gradient_angle,
             [(argb_to_hsla(from), 0.0), (argb_to_hsla(to), 1.0)],
          );
       } else if let Some(background) = style.background {
