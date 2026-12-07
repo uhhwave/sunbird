@@ -3,6 +3,7 @@
 
 use std::{
    cmp::Reverse,
+   collections::HashMap,
    ops::Range,
 };
 
@@ -558,6 +559,135 @@ fn value_drop(ix: &Index<'_>, to_value: &Func<'_>) -> Found<usize> {
       ));
    }
    Ok(first.start)
+}
+
+/// `ChannelState`'s insert in state-core `messages.rs`, with the message
+/// id and loaded-range max offsets a detour forcing its sorted mode reads.
+///
+/// The insert loads at least three panic locations from that file, has at
+/// least three callers (the receive wrappers and a history sync), loads the
+/// message id from its message argument in its head, and updates the
+/// loaded range by loading and storing its min and max as an adjacent pair
+/// on the channel state.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ReceiveInsert {
+   pub func:       usize,
+   pub message_id: usize,
+   pub range_max:  usize,
+}
+
+#[expect(clippy::too_many_lines, reason = "the insert scan and its bounds pair")]
+pub fn receive_insert(ix: &Index<'_>) -> Found<ReceiveInsert> {
+   const SOURCE: &str = "state-core/src/messages.rs";
+   const HEAD: usize = 48;
+   const REACH: usize = 16;
+   let slots = ix
+      .locations()
+      .filter(|location| ix.str_of(location.file).replace('\\', "/").ends_with(SOURCE))
+      .map(|location| location.file.slot)
+      .collect::<Vec<_>>();
+   let func = ix
+      .source(SOURCE)
+      .filter(|func| {
+         let loads = func.loads();
+         slots.iter().filter(|slot| loads.contains(slot)).count() >= 3 && func.callers().len() >= 3
+      })
+      .one("state-core message insert")?;
+   let (Some(channel), Some(message)) = (ix.isa.arg(1), ix.isa.arg(2)) else {
+      return Err("no channel or message argument register".to_owned());
+   };
+   let steps = func.steps();
+   let mut ids = steps
+      .iter()
+      .take(HEAD)
+      .filter_map(|step| match step.op {
+         Op::Load {
+            base,
+            offset,
+            size: 8,
+            ..
+         } if base == message && offset > 0 => usize::try_from(offset).ok(),
+         _ => None,
+      })
+      .collect::<Vec<_>>();
+   ids.sort_unstable();
+   ids.dedup();
+   let [message_id] = ids[..] else {
+      return Err(format!("message insert id loads: {ids:x?}"));
+   };
+   // The channel reaches the bounds update through a copied register, so
+   // resolve each base through the copies live at that step.
+   let mut copies: HashMap<Reg, Reg> = HashMap::new();
+   let resolve = |copies: &HashMap<Reg, Reg>, mut reg: Reg| {
+      for _ in 0..=copies.len() {
+         match copies.get(&reg) {
+            Some(next) => reg = *next,
+            None => break,
+         }
+      }
+      reg
+   };
+   let mut recent: Vec<(Reg, isize)> = Vec::new();
+   let mut ranges = Vec::new();
+   for (at, step) in steps.iter().enumerate() {
+      match step.op {
+         Op::Move { dst, src } => {
+            copies.insert(dst, src);
+         },
+         _ => {
+            for reg in 0..32_u8 {
+               if step.writes & (1_u32 << reg) != 0 {
+                  copies.remove(&reg);
+               }
+            }
+         },
+      }
+      if let Op::Load {
+         base,
+         offset,
+         size: 8,
+         ..
+      } = step.op
+      {
+         recent.push((resolve(&copies, base), offset));
+         if recent.len() > REACH {
+            recent.remove(0);
+         }
+      }
+      let Op::Store {
+         base,
+         offset: low,
+         size: 8,
+         ..
+      } = step.op
+      else {
+         continue;
+      };
+      if resolve(&copies, base) != channel {
+         continue;
+      }
+      let paired = steps.get(at + 1..at + 3).is_some_and(|pair| {
+         pair.iter().any(|next| {
+            matches!(next.op, Op::Store { base: b, offset: o, size: 8, .. } if resolve(&copies, b) == channel && o == low + 8)
+         })
+      });
+      let loaded = [low, low + 8]
+         .iter()
+         .all(|offset| recent.contains(&(channel, *offset)));
+      if paired && loaded && let Ok(high) = usize::try_from(low + 8) {
+         ranges.push(high);
+      }
+   }
+   ranges.sort_unstable();
+   ranges.dedup();
+   let [range_max] = ranges[..] else {
+      return Err(format!("message insert range maxes: {ranges:x?}"));
+   };
+   Ok(ReceiveInsert {
+      func: func.start,
+      message_id,
+      range_max,
+   })
 }
 
 /// `func`'s instructions with branches inside it relative to its start and

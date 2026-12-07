@@ -163,6 +163,13 @@ static RENDER_ARGS: OnceLock<phoenix_sigs::locate::gpui::RenderArgs> = OnceLock:
 static ORIG_BUILD_BODY: OnceLock<BuildMessageBodyFn> = OnceLock::new();
 static ORIG_OPT_DELETE: [OnceLock<(OptimisticDeleteFn, settings::DeleteIds)>; MAX_DELETES] =
    [const { OnceLock::new() }; MAX_DELETES];
+
+/// State-core's channel insert: `(out, channel, message, mode)`, returning
+/// the out value. Mode 3 inserts in snowflake order instead of appending.
+type ReceiveInsertFn =
+   unsafe extern "C" fn(out: *mut c_void, channel: *mut c_void, msg: *const c_void, mode: u32) -> *mut c_void;
+
+static ORIG_RECEIVE: OnceLock<(ReceiveInsertFn, usize, usize)> = OnceLock::new();
 static MSG_ID_OFFSET: AtomicUsize = AtomicUsize::new(0);
 /// `[row + ROW_RC] + ROW_VALUE` is the row's live `Message`.
 static ROW_RC: AtomicUsize = AtomicUsize::new(0);
@@ -932,6 +939,71 @@ unsafe extern "C" fn optimistic_delete_detour<const N: usize>(
    }
    // SAFETY: forwards all arguments verbatim to the original optimistic delete.
    unsafe { orig(store, a1, a2, a3, s0, s1) }
+}
+
+/// Hooks state-core's channel insert so messages arriving behind the loaded
+/// range (replayed deletions) insert in snowflake order instead of
+/// appending at the end. Newest messages keep the client's own mode, which
+/// also keeps optimistic-send placeholders on their replace path.
+pub fn install_sorted_receive(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   if !crate::X86_CODE {
+      return;
+   }
+   let found = crate::located::get("message::receive_insert", || {
+      phoenix_sigs::locate::message::receive_insert(ix)
+   });
+   let found = match found {
+      Ok(found) => found,
+      Err(err) => {
+         log::warn!("desktop accessories: {err}, skipping sorted receive hook");
+         return;
+      },
+   };
+   // SAFETY: runs from `prepare` before Discord threads execute the insert.
+   let Some(orig) = (unsafe {
+      crate::hook::<ReceiveInsertFn>(
+         image,
+         found.func,
+         receive_insert_detour as *const () as usize,
+         "desktop accessories: sorted receive hook failed",
+      )
+   }) else {
+      return;
+   };
+   let _ = ORIG_RECEIVE.set((orig, found.message_id, found.range_max));
+   log::info!(
+      "desktop accessories: hooked sorted receive @ {:#x} (id +{:#x}, max +{:#x})",
+      found.func,
+      found.message_id,
+      found.range_max
+   );
+}
+
+unsafe extern "C" fn receive_insert_detour(
+   out: *mut c_void,
+   channel: *mut c_void,
+   msg: *const c_void,
+   mode: u32,
+) -> *mut c_void {
+   let Some(&(orig, id_off, max_off)) = ORIG_RECEIVE.get() else {
+      return out;
+   };
+   let mode = if msg.is_null() || channel.is_null() {
+      mode
+   } else {
+      // SAFETY: both pointers are the insert's live message and channel
+      // state arguments, and the locator read both offsets from the
+      // insert's own loads and stores.
+      let (id, max) = unsafe {
+         (
+            ptr::read(msg.byte_add(id_off).cast::<u64>()),
+            ptr::read(channel.byte_add(max_off).cast::<u64>()),
+         )
+      };
+      if id != 0 && max != 0 && id <= max { 3 } else { mode }
+   };
+   // SAFETY: forwards every argument, with only the insert mode adjusted.
+   unsafe { orig(out, channel, msg, mode) }
 }
 
 #[cfg(test)]

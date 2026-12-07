@@ -500,6 +500,9 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       feature("optimistic_delete", || {
          accessories::install_optimistic_delete(&image, &ix);
       });
+      feature("sorted_receive", || {
+         accessories::install_sorted_receive(&image, &ix);
+      });
    }
    #[cfg(arm64_desktop)]
    feature("message_writer", || message::writer::install(&ix));
