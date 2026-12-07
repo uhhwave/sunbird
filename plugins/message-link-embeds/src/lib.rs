@@ -40,8 +40,25 @@ const BODY_MAX: usize = 500;
 /// The default widest a preview picture draws, in pixels.
 const IMAGE_MAX_WIDTH: u32 = 96;
 
+/// How a linked message draws: the compact automod embed, or the full
+/// rich card.
+#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
+enum CardKind {
+   #[choice(value = "automod", label = "Automod (compact)")]
+   Automod,
+   #[choice(value = "rich", label = "Rich card")]
+   Rich,
+}
+
 #[derive(sunbird_sdk::Settings)]
 struct Options {
+   #[setting(
+      key = "style",
+      title = "Preview style",
+      description = "Compact automod embeds, or the full rich card with the picture below",
+      default = CardKind::Automod
+   )]
+   style: CardKind,
    #[setting(
       key = "scale",
       title = "Card size",
@@ -152,6 +169,41 @@ fn first_image(message: &Value) -> Option<(String, u32, u32)> {
    None
 }
 
+/// The linked message's clock time, read out of its ISO timestamp.
+fn clock_of(message: &Value) -> String {
+   text_of(message, "timestamp")
+      .and_then(|stamp| stamp.get(11..16).map(ToOwned::to_owned))
+      .unwrap_or_default()
+}
+
+/// What a contentless linked message carries, in Equicord's wording.
+fn no_content(message: &Value) -> String {
+   let attachments = message.get("attachments").map_or(0, |list| list.items().len());
+   let embeds = message.get("embeds").map_or(0, |list| list.items().len());
+   match (attachments, embeds) {
+      (0, 0) => String::new(),
+      (count, 0) => format!("[no content, {count} attachment{}]", if count == 1 { "" } else { "s" }),
+      (0, count) => format!("[no content, {count} embed{}]", if count == 1 { "" } else { "s" }),
+      (a, e) => format!(
+         "[no content, {a} attachment{} and {e} embed{}]",
+         if a == 1 { "" } else { "s" },
+         if e == 1 { "" } else { "s" },
+      ),
+   }
+}
+
+/// `width` by `height` fitted inside a `cap` square, aspect kept.
+fn fitted(width: u32, height: u32, cap: u32) -> (u32, u32) {
+   if width <= cap && height <= cap {
+      return (width, height);
+   }
+   if width >= height {
+      (cap, (u64::from(height) * u64::from(cap) / u64::from(width)) as u32)
+   } else {
+      ((u64::from(width) * u64::from(cap) / u64::from(height)) as u32, cap)
+   }
+}
+
 /// The linked channel's name from the channel cache, for the card header.
 async fn channel_name(link: &Link) -> Option<String> {
    let guild = link.guild?;
@@ -209,9 +261,100 @@ fn card_style(scale: f64) -> CardStyle {
    }
 }
 
+/// The compact automod embed for `target`: author and channel on one
+/// line, their text beside a small thumbnail.
+fn automod_card(
+   name: &str,
+   avatar: Option<String>,
+   channel: Option<&str>,
+   clock: &str,
+   body: &str,
+   image: Option<(String, u32, u32)>,
+   scale: f64,
+) -> Vec<CardItem> {
+   let mut items = vec![CardItem {
+      depth: 0,
+      node: CardLeaf::Column(container(Space::Xs, Align::Start, card_style(scale))),
+   }];
+   items.push(CardItem {
+      depth: 1,
+      node: CardLeaf::Row(container(Space::Xs, Align::Center, plain())),
+   });
+   if let Some(avatar) = avatar {
+      let size = (20.0 * scale).round() as u32;
+      items.push(CardItem {
+         depth: 2,
+         node: CardLeaf::Image(UiImage {
+            url: avatar,
+            width: size,
+            height: size,
+         }),
+      });
+   }
+   items.push(CardItem {
+      depth: 2,
+      node: CardLeaf::Column(container(Space::Xs, Align::Start, plain())),
+   });
+   items.push(CardItem {
+      depth: 3,
+      node: CardLeaf::Text(UiText {
+         value: name.to_owned(),
+         style: TextStyle::Heading,
+         color: None,
+      }),
+   });
+   let mut sub = match channel {
+      Some(channel) => format!("#{channel}"),
+      None => "Message".to_owned(),
+   };
+   if !clock.is_empty() {
+      sub.push_str(" · ");
+      sub.push_str(clock);
+   }
+   items.push(CardItem {
+      depth: 3,
+      node: CardLeaf::Text(UiText {
+         value: sub,
+         style: TextStyle::Muted,
+         color: None,
+      }),
+   });
+   let text = truncate(&body.replace('\n', " "), 160);
+   if !text.is_empty() || image.is_some() {
+      items.push(CardItem {
+         depth: 1,
+         node: CardLeaf::Row(container(Space::Xs, Align::Start, plain())),
+      });
+      if !text.is_empty() {
+         items.push(CardItem {
+            depth: 2,
+            node: CardLeaf::Text(UiText {
+               value: text,
+               style: TextStyle::Body,
+               color: None,
+            }),
+         });
+      }
+      if let Some((url, width, height)) = image {
+         let cap = (48.0 * scale).round() as u32;
+         let (width, height) = fitted(width, height, cap);
+         items.push(CardItem {
+            depth: 2,
+            node: CardLeaf::Image(UiImage { url, width, height }),
+         });
+      }
+   }
+   items
+}
+
 /// The card for `target`: author and channel up top, their text, then
 /// their picture, as a flat pre-order item list.
-fn card_for(target: &Value, channel: Option<&str>, scale: f64) -> Option<Vec<CardItem>> {
+fn card_for(
+   target: &Value,
+   channel: Option<&str>,
+   scale: f64,
+   kind: CardKind,
+) -> Option<Vec<CardItem>> {
    let author = target.get("author");
    let name = author
       .as_ref()
@@ -219,9 +362,25 @@ fn card_for(target: &Value, channel: Option<&str>, scale: f64) -> Option<Vec<Car
       .or_else(|| author.as_ref().and_then(|author| text_of(author, "username")))
       .unwrap_or_else(|| "Unknown".to_owned());
    let image = first_image(target);
-   let body = text_of(target, "content").unwrap_or_default();
+   let mut body = text_of(target, "content").unwrap_or_default();
+   if body.trim().is_empty() && image.is_none() {
+      body = no_content(target);
+   }
    if body.trim().is_empty() && image.is_none() {
       return None;
+   }
+   if kind == CardKind::Automod {
+      let avatar = author.as_ref().and_then(avatar_url);
+      let clock = clock_of(target);
+      return Some(automod_card(
+         &name,
+         avatar,
+         channel,
+         &clock,
+         body.trim(),
+         image,
+         scale,
+      ));
    }
    let mut items = vec![CardItem {
       depth: 0,
@@ -340,6 +499,17 @@ impl Plugin for MessageLinkEmbeds {
       CARDS.with_borrow(|cards| cards.get(&id).cloned())
    }
 
+   async fn setting_changed(_key: OptionsKey, _options: Options) {
+      // Cached cards keep the style and scale they were fetched with, so a
+      // change redraws every posting message from scratch.
+      CARDS.with_borrow_mut(|cards| cards.clear());
+      CARD.with_borrow(|card| {
+         if let Some(card) = card.as_ref() {
+            card.invalidate(None);
+         }
+      });
+   }
+
    async fn gateway_event(_tag: Hook, payload: &Payload) {
       let json = payload.json();
       let (Some(content), Some(id)) = (
@@ -377,7 +547,8 @@ impl Plugin for MessageLinkEmbeds {
             continue;
          };
          let channel_name = channel_name(&link).await;
-         if let Some(card) = card_for(&target, channel_name.as_deref(), scale()) {
+         let options = Options::load();
+         if let Some(card) = card_for(&target, channel_name.as_deref(), scale(), options.style) {
             cards.push(card);
          }
       }
