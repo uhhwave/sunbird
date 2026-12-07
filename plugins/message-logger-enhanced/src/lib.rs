@@ -474,6 +474,37 @@ fn cache_snapshot(id: u64, snapshot: Snapshot) {
    });
 }
 
+/// Caches recent stored messages, so deletions of messages from before
+/// this plugin loaded still have a snapshot to keep.
+async fn backfill() {
+   let Ok(rows) = sunbird::plugin::stores::sql(
+      "SELECT CAST(v AS TEXT) AS v FROM messages ORDER BY k DESC LIMIT 2000".to_owned(),
+      Vec::new(),
+   )
+   .await
+   else {
+      return;
+   };
+   for row in rows.rows {
+      let Some(cell) = row.first() else {
+         continue;
+      };
+      let text = match cell {
+         sunbird::plugin::stores::Cell::Text(text) => text.clone(),
+         sunbird::plugin::stores::Cell::Blob(bytes) => {
+            String::from_utf8(bytes.clone()).unwrap_or_default()
+         },
+         _ => continue,
+      };
+      let Some(json) = Value::parse(&text) else {
+         continue;
+      };
+      if let Some((id, snapshot)) = snapshot_of(&json, text) {
+         cache_snapshot(id, snapshot);
+      }
+   }
+}
+
 fn invalidate(id: u64) {
    CARD.with_borrow(|card| {
       if let Some(card) = card.as_ref() {
@@ -504,6 +535,7 @@ struct MessageLoggerEnhanced;
 impl Plugin for MessageLoggerEnhanced {
    async fn init() -> Result<(), String> {
       load_deleted();
+      backfill().await;
       let all = Filter {
          channel: None,
          guild: None,
