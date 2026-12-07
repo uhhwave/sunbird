@@ -239,7 +239,11 @@ impl Plugin for GifPaste {
       let Some((link, channel)) = PENDING.with_borrow_mut(|pending| pending.take()) else {
          return;
       };
-      if let Err(_) = convert(&link, channel).await {
+      if let Err(err) = convert(&link, channel).await {
+         sunbird::plugin::log::write(
+            sunbird::plugin::log::Level::Warn,
+            &format!("gif-paste: could not convert the link: {err}"),
+         );
          FAILED.set(Some(link.clone()));
          let _ = insert_composer(&format!("{link} "));
          toast("Could not send that GIF as an attachment, so the link is back in the box. Sending again posts it as a link.");
