@@ -178,6 +178,8 @@ fn plain() -> CardStyle {
       border_width: 0,
       radius: 0,
       max_width: None,
+      gradient_from: None,
+      gradient_to: None,
    }
 }
 
@@ -192,16 +194,18 @@ fn container(gap: Space, align: Align, style: CardStyle) -> CardContainer {
    }
 }
 
-/// The card's own chrome: a light translucent wash with a pale edge,
-/// the closest thing to acrylic the style layer exposes.
+/// The card's own chrome: a light translucent gradient wash with a pale
+/// edge, fading top to bottom like frosted acrylic.
 fn card_style(scale: f64) -> CardStyle {
    CardStyle {
       padding: (6.0 * scale).round() as u32,
-      background: Some(0x24FF_FFFF),
+      background: None,
       border_color: Some(0x33FF_FFFF),
       border_width: 1,
       radius: 10,
       max_width: Some((128.0 * scale).round() as u32),
+      gradient_from: Some(0x33FF_FFFF),
+      gradient_to: Some(0x14FF_FFFF),
    }
 }
 

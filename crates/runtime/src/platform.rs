@@ -307,6 +307,9 @@ pub struct CardStyle {
    pub border_width: u32,
    pub radius:       u32,
    pub max_width:    Option<u32>,
+   /// A top-to-bottom gradient in place of `background`, when both stops
+   /// are present.
+   pub gradient:     Option<(u32, u32)>,
 }
 
 /// One node of what a wasm plugin's message card draws under a message.

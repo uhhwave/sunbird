@@ -919,6 +919,24 @@ impl Style {
          self.put(field + 0x18, [0u64; 6]);
       }
    }
+
+   /// `Background::LinearGradient`: tag `1`, the angle in degrees at `+8`,
+   /// the stop count at `+16`, and two inline stops (color, offset) from
+   /// `+24` at a 20-byte stride, matching the paint quad layout the theme
+   /// engine reads back.
+   pub fn gradient_background(&self, angle: f32, stops: [([f32; 4], f32); 2]) {
+      let field = self.at.background;
+      if field + 0x48 <= self.at.bytes {
+         self.put(field, 1u64);
+         self.put(field + 8, angle);
+         self.put(field + 16, 2u64);
+         self.put(field + 24, [0u64; 5]);
+         self.put(field + 24, stops[0].0);
+         self.put(field + 40, stops[0].1);
+         self.put(field + 44, stops[1].0);
+         self.put(field + 60, stops[1].1);
+      }
+   }
 }
 
 // ---------------------------------------------------------------------------
@@ -1789,7 +1807,12 @@ fn style_card(div: &mut RawDiv, style: &phoenix_runtime::CardStyle) {
       if style.padding > 0 {
          s.lengths(&s.at.padding, gpui_px(style.padding as f32));
       }
-      if let Some(background) = style.background {
+      if let Some((from, to)) = style.gradient {
+         s.gradient_background(
+            90.0,
+            [(argb_to_hsla(from), 0.0), (argb_to_hsla(to), 1.0)],
+         );
+      } else if let Some(background) = style.background {
          s.solid_background(argb_to_hsla(background));
       }
       if style.border_width > 0 {

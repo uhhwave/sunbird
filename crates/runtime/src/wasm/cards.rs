@@ -151,6 +151,10 @@ fn convert(items: &[ui::CardItem]) -> Option<CardNode> {
                border_width: container.style.border_width,
                radius:       container.style.radius,
                max_width:    container.style.max_width,
+               gradient:     match (container.style.gradient_from, container.style.gradient_to) {
+                  (Some(from), Some(to)) => Some((from, to)),
+                  _ => None,
+               },
             };
             let mut children = Vec::new();
             while items.get(*at).is_some_and(|next| next.depth > depth) {

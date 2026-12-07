@@ -322,6 +322,8 @@ fn box_style(background: u32, border: u32, scale: f64) -> CardStyle {
       border_width: 1,
       radius: 8,
       max_width: Some((160.0 * scale).round() as u32),
+      gradient_from: None,
+      gradient_to: None,
    }
 }
 
@@ -417,6 +419,8 @@ fn plain_style() -> CardStyle {
       border_width: 0,
       radius: 0,
       max_width: None,
+      gradient_from: None,
+      gradient_to: None,
    }
 }
 

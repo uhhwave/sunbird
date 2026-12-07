@@ -163,7 +163,9 @@ interface ui {
 
    /// A row or column's own look: inner padding, background and border
    /// colors as 32-bit ARGB, border width and corner radius in pixels, and
-   /// an optional maximum width in pixels.
+   /// an optional maximum width in pixels. A gradient from `gradient-from`
+   /// to `gradient-to` (top to bottom) replaces the solid background when
+   /// both are present.
    record card-style {
       padding: u32,
       background: option<u32>,
@@ -171,6 +173,8 @@ interface ui {
       border-width: u32,
       radius: u32,
       max-width: option<u32>,
+      gradient-from: option<u32>,
+      gradient-to: option<u32>,
    }
 
    record card-container {
