@@ -11,6 +11,10 @@ use sunbird::plugin::{
       subscribe,
    },
    json::Value,
+   log::{
+      Level,
+      write,
+   },
    ui::{
       Align,
       CardContainer,
@@ -457,6 +461,154 @@ thread_local! {
    static CARDS: RefCell<BTreeMap<u64, Vec<CardItem>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
+fn invalidate(id: u64) {
+   CARD.with_borrow(|card| {
+      if let Some(card) = card.as_ref() {
+         card.invalidate(Some(id));
+      }
+   });
+}
+
+/// Fetches and draws a card for each link in `content`.
+async fn build_cards(content: &str, own_id: u64) -> Vec<Vec<CardItem>> {
+   let mut cards = Vec::new();
+   for link in links(content) {
+      if link.message == own_id {
+         continue;
+      }
+      let path = format!(
+         "/channels/{}/messages?limit=1&around={}",
+         link.channel, link.message
+      );
+      let response = match sunbird::plugin::discord::get(path).await {
+         Ok(response) if (200..300).contains(&response.status) => response,
+         Ok(response) => {
+            write(
+               Level::Warn,
+               &format!(
+                  "message-link-embeds: fetch for {}/{} answered {}",
+                  link.channel, link.message, response.status
+               ),
+            );
+            continue;
+         },
+         Err(err) => {
+            write(
+               Level::Warn,
+               &format!(
+                  "message-link-embeds: fetch for {}/{} failed: {err:?}",
+                  link.channel, link.message
+               ),
+            );
+            continue;
+         },
+      };
+      let Some(page) = Value::parse(&response.body) else {
+         continue;
+      };
+      let Some(target) = page
+         .items()
+         .into_iter()
+         .find(|item| item.get("id").and_then(|id| id.unsigned()) == Some(link.message))
+      else {
+         continue;
+      };
+      let channel_name = channel_name(&link).await;
+      let options = Options::load();
+      if let Some(card) = card_for(&target, channel_name.as_deref(), scale(), options.style) {
+         cards.push(card);
+      }
+   }
+   cards
+}
+
+/// Stacks `cards` under one root column, caches them for `id`, and asks the
+/// host to redraw that message.
+fn store_cards(id: u64, cards: Vec<Vec<CardItem>>) {
+   let count = cards.len();
+   // Sibling cards stack under one root column, divided between them.
+   let mut items = vec![CardItem {
+      depth: 0,
+      node: CardLeaf::Column(container(Space::Xs, Align::Start, card_style(scale()))),
+   }];
+   for (index, card) in cards.into_iter().enumerate() {
+      if index > 0 {
+         items.push(CardItem {
+            depth: 1,
+            node: CardLeaf::Divider,
+         });
+      }
+      items.extend(card.into_iter().map(|mut item| {
+         item.depth += 1;
+         item
+      }));
+   }
+   CARDS.with_borrow_mut(|cards| {
+      if cards.len() >= 1024 {
+         cards.clear();
+      }
+      cards.insert(id, items);
+   });
+   write(
+      Level::Info,
+      &format!("message-link-embeds: drew {count} preview(s) for {id}"),
+   );
+   invalidate(id);
+}
+
+/// Draws previews for link messages already in the local store, so pasted
+/// links preview when their channel opens instead of only for messages
+/// arriving after this plugin loaded.
+async fn backfill() {
+   let Ok(rows) = sunbird::plugin::stores::sql(
+      "SELECT CAST(v AS TEXT) AS v FROM messages ORDER BY k DESC LIMIT 2000".to_owned(),
+      Vec::new(),
+   )
+   .await
+   else {
+      return;
+   };
+   let mut drawn = 0;
+   for row in rows.rows {
+      let Some(cell) = row.first() else {
+         continue;
+      };
+      let text = match cell {
+         sunbird::plugin::stores::Cell::Text(text) => text.clone(),
+         sunbird::plugin::stores::Cell::Blob(bytes) => {
+            String::from_utf8(bytes.clone()).unwrap_or_default()
+         },
+         _ => continue,
+      };
+      if !text.contains("channels/") {
+         continue;
+      }
+      let Some(json) = Value::parse(&text) else {
+         continue;
+      };
+      let (Some(content), Some(id)) = (
+         text_of(&json, "content"),
+         json.get("id").and_then(|id| id.unsigned()),
+      ) else {
+         continue;
+      };
+      if CARDS.with_borrow(|cards| cards.contains_key(&id)) {
+         continue;
+      }
+      let cards = build_cards(&content, id).await;
+      if !cards.is_empty() {
+         store_cards(id, cards);
+         drawn += 1;
+      }
+   }
+   if drawn > 0 {
+      write(
+         Level::Info,
+         &format!("message-link-embeds: backfilled {drawn} previews"),
+      );
+   }
+}
+
 struct MessageLinkEmbeds;
 
 /// Pasted Discord message links gain a custom card previewing the linked
@@ -492,6 +644,7 @@ impl Plugin for MessageLinkEmbeds {
             return Err(format!("message cards unavailable: {err:?}"));
          },
       }
+      backfill().await;
       Ok(())
    }
 
@@ -521,67 +674,9 @@ impl Plugin for MessageLinkEmbeds {
       if !content.contains("channels/") {
          return;
       }
-      let mut cards: Vec<Vec<CardItem>> = Vec::new();
-      for link in links(&content) {
-         if link.message == id {
-            continue;
-         }
-         let path = format!(
-            "/channels/{}/messages?limit=1&around={}",
-            link.channel, link.message
-         );
-         let Ok(response) = sunbird::plugin::discord::get(path).await else {
-            continue;
-         };
-         if !(200..300).contains(&response.status) {
-            continue;
-         }
-         let Some(page) = Value::parse(&response.body) else {
-            continue;
-         };
-         let Some(target) = page
-            .items()
-            .into_iter()
-            .find(|item| item.get("id").and_then(|id| id.unsigned()) == Some(link.message))
-         else {
-            continue;
-         };
-         let channel_name = channel_name(&link).await;
-         let options = Options::load();
-         if let Some(card) = card_for(&target, channel_name.as_deref(), scale(), options.style) {
-            cards.push(card);
-         }
+      let cards = build_cards(&content, id).await;
+      if !cards.is_empty() {
+         store_cards(id, cards);
       }
-      if cards.is_empty() {
-         return;
-      }
-      // Sibling cards stack under one root column, divided between them.
-      let mut items = vec![CardItem {
-         depth: 0,
-         node: CardLeaf::Column(container(Space::Xs, Align::Start, card_style(scale()))),
-      }];
-      for (index, card) in cards.into_iter().enumerate() {
-         if index > 0 {
-            items.push(CardItem {
-               depth: 1,
-               node: CardLeaf::Divider,
-            });
-         }
-         items.extend(card.into_iter().map(|mut item| {
-            item.depth += 1;
-            item
-         }));
-      }
-      CARDS.with_borrow_mut(|cards| {
-         if cards.len() >= 1024 {
-            cards.clear();
-         }
-         cards.insert(id, items);
-      });
-      CARD.with_borrow(|card| {
-         if let Some(card) = card.as_ref() {
-            card.invalidate(Some(id));
-         }
-      });
    }
 }
