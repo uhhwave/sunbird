@@ -1779,12 +1779,43 @@ pub fn wrap_with_accessories(
    true
 }
 
+/// A card container's own look: padding, background, border, radius, width.
+#[expect(
+   clippy::cast_precision_loss,
+   reason = "display sizes are display-sized and fit an f32 exactly"
+)]
+fn style_card(div: &mut RawDiv, style: &phoenix_runtime::CardStyle) {
+   style_div(div, |s| {
+      if style.padding > 0 {
+         s.lengths(&s.at.padding, gpui_px(style.padding as f32));
+      }
+      if let Some(background) = style.background {
+         s.solid_background(argb_to_hsla(background));
+      }
+      if style.border_width > 0 {
+         s.lengths(&s.at.border_widths, gpui_px(style.border_width as f32));
+         if let Some(border) = style.border_color {
+            s.hsla(s.at.border_color, argb_to_hsla(border));
+         }
+      }
+      if style.radius > 0 {
+         s.lengths(&s.at.corner_radii, gpui_px(style.radius as f32));
+      }
+      if let Some(max_width) = style.max_width {
+         s.length(s.at.max_size[0], gpui_px(max_width as f32));
+      }
+   });
+}
+
 /// The GPUI element for one node of a plugin's message card.
 #[expect(
    clippy::cast_precision_loss,
    reason = "image sizes are display-sized and fit an f32 exactly"
 )]
-fn card_element(node: &phoenix_runtime::CardNode) -> Option<RawAnyElement> {
+fn card_element(
+   node: &phoenix_runtime::CardNode,
+   app: *mut std::ffi::c_void,
+) -> Option<RawAnyElement> {
    use phoenix_runtime::{
       Align,
       CardNode,
@@ -1796,14 +1827,16 @@ fn card_element(node: &phoenix_runtime::CardNode) -> Option<RawAnyElement> {
       CardNode::Row {
          gap,
          align,
+         style,
          children,
       } => {
          let mut row = h_row(gap.px(), false)?;
+         style_card(&mut row, style);
          if *align == Align::Center {
             style_div(&mut row, |s| s.set(s.at.align_items, 4));
          }
          for child in children {
-            if let Some(mut element) = card_element(child) {
+            if let Some(mut element) = card_element(child, app) {
                push_any(&mut row, &mut element);
             }
          }
@@ -1811,12 +1844,14 @@ fn card_element(node: &phoenix_runtime::CardNode) -> Option<RawAnyElement> {
       },
       CardNode::Column {
          gap,
+         style,
          children,
          ..
       } => {
          let mut column = v_stack(gap.px())?;
+         style_card(&mut column, style);
          for child in children {
-            if let Some(mut element) = card_element(child) {
+            if let Some(mut element) = card_element(child, app) {
                push_any(&mut column, &mut element);
             }
          }
@@ -1836,7 +1871,7 @@ fn card_element(node: &phoenix_runtime::CardNode) -> Option<RawAnyElement> {
          div_any(b.text_line(text, hsla, size)?)
       },
       CardNode::Image { url, width, height } => {
-         image_any(url, *width as f32, *height as f32, 8.0)
+         with_app(app, || image_any(url, *width as f32, *height as f32, 8.0))
       },
       CardNode::Divider => {
          let mut divider = raw_div()?;
@@ -1854,14 +1889,19 @@ fn card_element(node: &phoenix_runtime::CardNode) -> Option<RawAnyElement> {
 
 /// Wraps a rendered message row in place with a plugin's message card
 /// underneath it, indented to the message text column like accessories.
-pub fn wrap_with_card(sret: *mut RawAnyElement, card: &phoenix_runtime::CardNode) -> bool {
+pub fn wrap_with_card(
+   sret: *mut RawAnyElement,
+   card: &phoenix_runtime::CardNode,
+   app: *mut std::ffi::c_void,
+   above: bool,
+) -> bool {
    let Some(sym) = SYMBOLS.get() else {
       return false;
    };
    if sym.div_push_any.is_none() {
       return false;
    }
-   let Some(mut element) = card_element(card) else {
+   let Some(mut element) = card_element(card, app) else {
       return false;
    };
    let b = Builder::new(sym);
@@ -1869,6 +1909,21 @@ pub fn wrap_with_card(sret: *mut RawAnyElement, card: &phoenix_runtime::CardNode
    // `sret`; the replacement is written back before returning.
    let mut orig = unsafe { ptr::read(sret) };
    let mut outer = b.v_stack(2.0);
+   if above {
+      if !b.push_any(&mut outer, &mut element) {
+         // SAFETY: restore original element if push failed.
+         unsafe { ptr::write(sret, orig) };
+         return false;
+      }
+      if !b.push_any(&mut outer, &mut orig) {
+         // The card went in but the row did not; dropping the outer stack
+         // would lose both, so write it back as-is.
+         b.write_any(outer, sret);
+         return true;
+      }
+      b.write_any(outer, sret);
+      return true;
+   }
    if !b.push_any(&mut outer, &mut orig) {
       // SAFETY: restore original element if push failed.
       unsafe { ptr::write(sret, orig) };

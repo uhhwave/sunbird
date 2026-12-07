@@ -26,6 +26,8 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_runtime::js::Engine;
 use phoenix_runtime::{
+   CardNode,
+   CardPlacement,
    Decoration,
    Glyph,
    Piece,
@@ -197,7 +199,8 @@ fn wasm_active() -> bool {
 
 /// What wasm message cards drew per message, asked by the worker beside the
 /// accessory lines.
-static CARD_CACHE: LazyLock<RwLock<std::collections::BTreeMap<u64, Vec<phoenix_runtime::CardNode>>>> =
+type CardCache = std::collections::BTreeMap<u64, Vec<(CardPlacement, CardNode)>>;
+static CARD_CACHE: LazyLock<RwLock<CardCache>> =
    LazyLock::new(|| RwLock::new(std::collections::BTreeMap::new()));
 
 /// Forgets what message cards drew for `message_id`, or for every message,
@@ -809,11 +812,18 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
    }
 
    let _ = std::panic::catch_unwind(|| {
+      for (placement, card) in &cards {
+         if *placement == phoenix_runtime::CardPlacement::Above {
+            gpui::wrap_with_card(sret, card, render.app, true);
+         }
+      }
       if !lines.is_empty() || tint.is_some() {
          gpui::wrap_with_accessories(sret, &lines, tint);
       }
-      for card in &cards {
-         gpui::wrap_with_card(sret, card);
+      for (placement, card) in &cards {
+         if *placement == phoenix_runtime::CardPlacement::Below {
+            gpui::wrap_with_card(sret, card, render.app, false);
+         }
       }
    });
 }

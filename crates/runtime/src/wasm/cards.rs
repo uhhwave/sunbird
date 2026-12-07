@@ -14,6 +14,8 @@ use wasmtime::component::Resource;
 
 use crate::{
    CardNode,
+   CardPlacement,
+   CardStyle,
    TextStyle,
    WasmCard,
    wasm::{
@@ -54,10 +56,12 @@ impl Guest {
    pub(crate) fn add_card(
       &mut self,
       tag: u32,
+      placement: CardPlacement,
    ) -> Result<Resource<MessageCard>, ui::UiError> {
       let card = WasmCard {
          id: next_id(),
          plugin: self.plugin.name.clone(),
+         placement,
       };
       if let Some(platform) = crate::platform() {
          platform.card_added(&card).map_err(refusal)?;
@@ -103,21 +107,27 @@ pub fn active() -> bool {
    clippy::needless_collect,
    reason = "plugins may register or drop cards, so the lock goes before calling them"
 )]
-pub fn render(id: u64) -> Vec<CardNode> {
+pub fn render(id: u64) -> Vec<(CardPlacement, CardNode)> {
    let cards = lock(&REGISTRATIONS)
       .iter()
-      .map(|registration| (registration.session.clone(), registration.tag))
+      .map(|registration| {
+         (
+            registration.session.clone(),
+            registration.tag,
+            registration.card.placement,
+         )
+      })
       .collect::<Vec<_>>();
    cards
       .into_iter()
-      .filter_map(|(session, tag)| {
+      .filter_map(|(session, tag, placement)| {
          let drawn = session.upgrade()?.blocking(async |accessor, exports| {
             match exports.cards.as_ref() {
                Some(handler) => handler.call_render_card(accessor, tag, id).await,
                None => Ok(None),
             }
          })??;
-         convert(&drawn)
+         convert(&drawn).map(|node| (placement, node))
       })
       .collect()
 }
@@ -132,22 +142,32 @@ fn convert(items: &[ui::CardItem]) -> Option<CardNode> {
       }
       *at += 1;
       match &item.node {
-         ui::CardLeaf::Row(stack) | ui::CardLeaf::Column(stack) => {
+         ui::CardLeaf::Row(container) | ui::CardLeaf::Column(container) => {
             let row = matches!(item.node, ui::CardLeaf::Row(_));
+            let style = CardStyle {
+               padding:      container.style.padding,
+               background:   container.style.background,
+               border_color: container.style.border_color,
+               border_width: container.style.border_width,
+               radius:       container.style.radius,
+               max_width:    container.style.max_width,
+            };
             let mut children = Vec::new();
             while items.get(*at).is_some_and(|next| next.depth > depth) {
                children.push(build(items, at, depth + 1)?);
             }
             if row {
                Some(CardNode::Row {
-                  gap:      stack.gap.into(),
-                  align:    stack.align.into(),
+                  gap:      container.stack.gap.into(),
+                  align:    container.stack.align.into(),
+                  style,
                   children,
                })
             } else {
                Some(CardNode::Column {
-                  gap:      stack.gap.into(),
-                  align:    stack.align.into(),
+                  gap:      container.stack.gap.into(),
+                  align:    container.stack.align.into(),
+                  style,
                   children,
                })
             }

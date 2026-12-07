@@ -2389,8 +2389,14 @@ impl ui::Host for Guest {
    fn add_message_card(
       &mut self,
       tag: u32,
+      placement: String,
    ) -> Result<Resource<crate::wasm::cards::MessageCard>, ui::UiError> {
-      self.add_card(tag)
+      let placement = match placement.as_str() {
+         "below" => crate::CardPlacement::Below,
+         "above" => crate::CardPlacement::Above,
+         _ => return Err(ui::UiError::Invalid),
+      };
+      self.add_card(tag, placement)
    }
 
    fn add_profile_section(

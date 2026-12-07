@@ -161,13 +161,30 @@ interface ui {
       invalidate: func(id: option<snowflake>);
    }
 
+   /// A row or column's own look: inner padding, background and border
+   /// colors as 32-bit ARGB, border width and corner radius in pixels, and
+   /// an optional maximum width in pixels.
+   record card-style {
+      padding: u32,
+      background: option<u32>,
+      border-color: option<u32>,
+      border-width: u32,
+      radius: u32,
+      max-width: option<u32>,
+   }
+
+   record card-container {
+      stack: stack,
+      style: card-style,
+   }
+
    /// One node of what a message card draws under a message: rows and
    /// columns of text and pictures in the plugin's own layout. Cards travel
    /// as a flat pre-order list, each item naming its depth, because WIT
    /// types cannot recurse.
    variant card-leaf {
-      row(stack),
-      column(stack),
+      row(card-container),
+      column(card-container),
       text(text),
       image(image),
       divider,
@@ -300,9 +317,10 @@ interface ui {
    open-page: func(title: string, root: borrow<node>) -> result<mounted, ui-error>;
    /// Draws in the place named `where`, like `message-content`, which the SDK's `Decoration` names.
    decorate: func(tag: u32, where: string, priority: s32) -> result<decorator, ui-error>;
-   /// Draws a card under each message's content, asked through
+   /// Draws a card at `placement` (`below` the content or `above` the
+   /// whole message) for each message, asked through
    /// `card-handler.render-card` by message id.
-   add-message-card: func(tag: u32) -> result<message-card, ui-error>;
+   add-message-card: func(tag: u32, placement: string) -> result<message-card, ui-error>;
    add-message-action: func(tag: u32, action: message-action) -> result<action, ui-error>;
    /// A row in the context menu on a person, a channel or a server. Desktop only.
    add-menu-action: func(tag: u32, target: menu-target, action: menu-action) -> result<action, ui-error>;

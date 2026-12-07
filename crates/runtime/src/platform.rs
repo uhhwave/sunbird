@@ -281,11 +281,32 @@ pub struct WasmDecorator {
    pub title:      String,
 }
 
+/// Where a wasm plugin's message card draws relative to the message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardPlacement {
+   /// Under the message's content.
+   Below,
+   /// Above the whole message block.
+   Above,
+}
+
 /// A wasm plugin's message card registration, as platforms see it.
 #[derive(Clone, Debug)]
 pub struct WasmCard {
-   pub id:     u64,
-   pub plugin: String,
+   pub id:        u64,
+   pub plugin:    String,
+   pub placement: CardPlacement,
+}
+
+/// How a card row or column looks. Sizes are pixels, colors 32-bit ARGB.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CardStyle {
+   pub padding:      u32,
+   pub background:   Option<u32>,
+   pub border_color: Option<u32>,
+   pub border_width: u32,
+   pub radius:       u32,
+   pub max_width:    Option<u32>,
 }
 
 /// One node of what a wasm plugin's message card draws under a message.
@@ -295,11 +316,13 @@ pub enum CardNode {
    Row {
       gap:      Space,
       align:    Align,
+      style:    CardStyle,
       children: Vec<Self>,
    },
    Column {
       gap:      Space,
       align:    Align,
+      style:    CardStyle,
       children: Vec<Self>,
    },
    Text {

@@ -67,6 +67,8 @@ pub use platform::{
    Align,
    BannerPicture,
    CardNode,
+   CardPlacement,
+   CardStyle,
    ButtonSpec,
    ButtonStyle,
    ChoiceSpec,
