@@ -160,6 +160,7 @@ fn convert(items: &[ui::CardItem]) -> Option<CardNode> {
                Some(CardNode::Row {
                   gap:      container.stack.gap.into(),
                   align:    container.stack.align.into(),
+                  wrap:     container.stack.wrap,
                   style,
                   children,
                })

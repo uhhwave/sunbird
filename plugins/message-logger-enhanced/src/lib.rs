@@ -35,6 +35,7 @@ use sunbird::plugin::{
    storage,
    ui::{
       Align,
+      CardContainer,
       CardItem,
       CardLeaf,
       CardStyle,
@@ -375,118 +376,58 @@ fn image_items(
    }
 }
 
-/// Versions up to this many draw as a vertical timeline; longer chains
-/// stay one compact row per version so the card keeps its height.
-const TIMELINE_MAX: usize = 3;
-
-/// One earlier version on a vertical timeline: dot and connecting bar in
-/// the rail, label and text stacked beside it.
-fn timeline_version(
-   items: &mut Vec<CardItem>,
-   index: usize,
-   version: &EditVersion,
-   last: bool,
-   scale: f64,
-) {
+/// Earlier versions as side-by-side chips in a wrapping row: each chip is
+/// its version label over a short excerpt, so long chains stay short.
+fn version_chips(items: &mut Vec<CardItem>, versions: &[EditVersion], scale: f64) {
    items.push(CardItem {
       depth: 1,
-      node: CardLeaf::Row(container(Space::Sm, Align::Start, plain_style())),
-   });
-   items.push(CardItem {
-      depth: 2,
-      node: CardLeaf::Column(container(Space::Xs, Align::Center, plain_style())),
-   });
-   if index > 0 {
-      items.push(CardItem {
-         depth: 3,
-         node: CardLeaf::Text(UiText {
-            value: "│".to_owned(),
-            style: TextStyle::Label,
-            color: Some(0xFF6D_6F78),
-         }),
-      });
-   }
-   items.push(CardItem {
-      depth: 3,
-      node: CardLeaf::Text(UiText {
-         value: "●".to_owned(),
-         style: TextStyle::Label,
-         color: Some(YELLOW),
+      node: CardLeaf::Row(CardContainer {
+         stack: Stack {
+            gap: Space::Sm,
+            align: Align::Start,
+            wrap: true,
+         },
+         style: plain_style(),
       }),
    });
-   if !last {
+   for (index, version) in versions.iter().enumerate() {
+      items.push(CardItem {
+         depth: 2,
+         node: CardLeaf::Column(container(Space::Xs, Align::Start, plain_style())),
+      });
       items.push(CardItem {
          depth: 3,
          node: CardLeaf::Text(UiText {
-            value: "│".to_owned(),
+            value: format!("v{}", index + 1),
             style: TextStyle::Label,
-            color: Some(0xFF6D_6F78),
+            color: Some(YELLOW),
          }),
       });
-   }
-   items.push(CardItem {
-      depth: 2,
-      node: CardLeaf::Column(container(Space::Xs, Align::Start, plain_style())),
-   });
-   items.push(CardItem {
-      depth: 3,
-      node: CardLeaf::Text(UiText {
-         value: format!("v{} · {}", index + 1, clock(version.time)),
-         style: TextStyle::Label,
-         color: Some(YELLOW),
-      }),
-   });
-   for line in version.content.lines() {
+      let text = version.content.replace('\n', " ");
+      let text = if text.chars().count() > 48 {
+         let mut cut = text.chars().take(48).collect::<String>();
+         cut.push('…');
+         cut
+      } else {
+         text
+      };
       items.push(CardItem {
          depth: 3,
          node: CardLeaf::Text(UiText {
-            value: line.to_owned(),
+            value: text,
             style: TextStyle::Muted,
             color: None,
          }),
       });
+      image_items(
+         items,
+         &version.attachments,
+         3,
+         (f64::from(IMAGE_MAX_WIDTH) * scale).round() as u32,
+      );
    }
-   image_items(
-      items,
-      &version.attachments,
-      2,
-      (f64::from(IMAGE_MAX_WIDTH) * scale).round() as u32,
-   );
 }
 
-/// One earlier version as a single compact row: its label and first line.
-fn version_row(items: &mut Vec<CardItem>, index: usize, version: &EditVersion) {
-   items.push(CardItem {
-      depth: 1,
-      node: CardLeaf::Row(container(Space::Xs, Align::Center, plain_style())),
-   });
-   items.push(CardItem {
-      depth: 2,
-      node: CardLeaf::Text(UiText {
-         value: format!("v{}", index + 1),
-         style: TextStyle::Label,
-         color: Some(YELLOW),
-      }),
-   });
-   let text = version.content.replace('\n', " ");
-   let text = if text.chars().count() > 90 {
-      let mut cut = text.chars().take(90).collect::<String>();
-      cut.push('…');
-      cut
-   } else {
-      text
-   };
-   items.push(CardItem {
-      depth: 2,
-      node: CardLeaf::Text(UiText {
-         value: text,
-         style: TextStyle::Muted,
-         color: None,
-      }),
-   });
-   let cap = (f64::from(IMAGE_MAX_WIDTH) * scale()).round() as u32;
-   image_items(items, &version.attachments, 1, cap);
-}
 
 fn plain_style() -> CardStyle {
    CardStyle {
@@ -524,19 +465,7 @@ fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
          color: None,
       }),
    });
-   for (index, version) in record.versions.iter().enumerate() {
-      if record.versions.len() <= TIMELINE_MAX {
-         timeline_version(
-            &mut items,
-            index,
-            version,
-            index + 1 == record.versions.len(),
-            scale,
-         );
-      } else {
-         version_row(&mut items, index, version);
-      }
-   }
+   version_chips(&mut items, &record.versions, scale);
    if !record.versions.is_empty() {
       items.push(CardItem {
          depth: 1,
@@ -587,13 +516,7 @@ fn edited_card(versions: &[EditVersion], scale: f64) -> Vec<CardItem> {
          color: Some(YELLOW),
       }),
    });
-   for (index, version) in versions.iter().enumerate() {
-      if versions.len() <= TIMELINE_MAX {
-         timeline_version(&mut items, index, version, index + 1 == versions.len(), scale);
-      } else {
-         version_row(&mut items, index, version);
-      }
-   }
+   version_chips(&mut items, versions, scale);
    items
 }
 

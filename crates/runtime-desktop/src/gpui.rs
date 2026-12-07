@@ -1827,11 +1827,15 @@ fn card_element(
       CardNode::Row {
          gap,
          align,
+         wrap,
          style,
          children,
       } => {
          let mut row = h_row(gap.px(), false)?;
          style_card(&mut row, style);
+         if *wrap {
+            style_div(&mut row, |s| s.set(s.at.flex_wrap, 1));
+         }
          if *align == Align::Center {
             style_div(&mut row, |s| s.set(s.at.align_items, 4));
          }

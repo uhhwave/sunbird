@@ -316,6 +316,7 @@ pub enum CardNode {
    Row {
       gap:      Space,
       align:    Align,
+      wrap:     bool,
       style:    CardStyle,
       children: Vec<Self>,
    },
