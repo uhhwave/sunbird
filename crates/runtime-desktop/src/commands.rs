@@ -462,10 +462,16 @@ fn answered(body: &[u8]) -> Option<serde_json::Value> {
    // A pending command only clears when the nonce matches the message the
    // client drew, so say which correlation the request offered: an unhappy
    // answer here means Discord sent neither field and no reply can match.
+   let describe = |value: &Option<serde_json::Value>| match value {
+      Some(serde_json::Value::String(text)) => format!("string:{text}"),
+      Some(serde_json::Value::Number(number)) => format!("number:{number}"),
+      Some(_) => "other".to_owned(),
+      None => "none".to_owned(),
+   };
    log::info!(
       "interaction: answering with nonce={} id={}",
-      nonce.is_some(),
-      id.is_some()
+      describe(&nonce),
+      describe(&id)
    );
    let nonce = nonce.or_else(|| id.clone()).unwrap_or_else(|| {
       let now = SystemTime::now()

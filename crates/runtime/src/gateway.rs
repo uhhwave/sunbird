@@ -456,7 +456,15 @@ fn flush(gateway: &Gateway, store: *mut c_void, ctx: *mut c_void, rest: [u64; RE
       // SAFETY: `store` and `ctx` are the arguments of the handler call this
       // runs inside, and the event borrows strings that outlive the call.
       let original = gateway.original(event);
-      if unsafe { original(store, &raw const synthetic, ctx) }.is(gateway.ok) {
+      let result = unsafe { original(store, &raw const synthetic, ctx) };
+      if *name == "INTERACTION_SUCCESS" {
+         log::info!(
+            "interaction: flushed success ok={} data={}",
+            result.is(gateway.ok),
+            data
+         );
+      }
+      if result.is(gateway.ok) {
          continue;
       }
       log::warn!("Phoenix rejected a queued {name}");
@@ -653,6 +661,9 @@ unsafe fn run_detour(
    let Some(data) = data() else {
       return call(event);
    };
+   if name == "INTERACTION_SUCCESS" || name == "INTERACTION_FAILURE" {
+      log::info!("interaction: genuine {name} data={}", &data[..data.len().min(300)]);
+   }
    HANDLING.set(Some(Handling {
       store,
       ctx,
