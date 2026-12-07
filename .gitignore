@@ -57,6 +57,8 @@
 !docs/upstream.md
 !docs/wasm-plugins.md
 !docs/plugin-cookbook.md
+!docs/install.md
+!docs/whats-new.md
 
 !wit/
 !wit/*.wit
