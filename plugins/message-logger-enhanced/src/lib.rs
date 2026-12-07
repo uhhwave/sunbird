@@ -142,6 +142,13 @@ struct Options {
    )]
    deleted_color: String,
    #[setting(
+      key = "deletedTextColor",
+      title = "Deleted text color",
+      description = "ARGB hex for the text on deleted cards. RRGGBB also works",
+      default = "FFFFD9D3"
+   )]
+   deleted_text_color: String,
+   #[setting(
       key = "editColor",
       title = "Edited color",
       description = "ARGB hex for edit-history cards and their labels. RRGGBB also works",
@@ -179,6 +186,10 @@ fn argb(text: &str, fallback: u32) -> u32 {
 
 fn deleted_accent() -> u32 {
    argb(&Options::load().deleted_color, 0xFFFF_9D94)
+}
+
+fn deleted_text() -> u32 {
+   argb(&Options::load().deleted_text_color, 0xFFFF_D9D3)
 }
 
 fn edit_accent() -> u32 {
@@ -481,7 +492,7 @@ fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
       node: CardLeaf::Text(UiText {
          value: format!("Deleted · {}", clock(record.time)),
          style: TextStyle::Label,
-         color: Some(deleted_accent()),
+         color: Some(deleted_text()),
       }),
    });
    items.push(CardItem {
@@ -505,7 +516,7 @@ fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
          node: CardLeaf::Text(UiText {
             value: format!("final · {}", clock(record.time)),
             style: TextStyle::Label,
-            color: Some(deleted_accent()),
+            color: Some(deleted_text()),
          }),
       });
    }
