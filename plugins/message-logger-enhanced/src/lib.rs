@@ -375,6 +375,85 @@ fn image_items(
    }
 }
 
+/// Versions up to this many draw as a vertical timeline; longer chains
+/// stay one compact row per version so the card keeps its height.
+const TIMELINE_MAX: usize = 3;
+
+/// One earlier version on a vertical timeline: dot and connecting bar in
+/// the rail, label and text stacked beside it.
+fn timeline_version(
+   items: &mut Vec<CardItem>,
+   index: usize,
+   version: &EditVersion,
+   last: bool,
+   scale: f64,
+) {
+   items.push(CardItem {
+      depth: 1,
+      node: CardLeaf::Row(container(Space::Sm, Align::Start, plain_style())),
+   });
+   items.push(CardItem {
+      depth: 2,
+      node: CardLeaf::Column(container(Space::Xs, Align::Center, plain_style())),
+   });
+   if index > 0 {
+      items.push(CardItem {
+         depth: 3,
+         node: CardLeaf::Text(UiText {
+            value: "│".to_owned(),
+            style: TextStyle::Label,
+            color: Some(0xFF6D_6F78),
+         }),
+      });
+   }
+   items.push(CardItem {
+      depth: 3,
+      node: CardLeaf::Text(UiText {
+         value: "●".to_owned(),
+         style: TextStyle::Label,
+         color: Some(YELLOW),
+      }),
+   });
+   if !last {
+      items.push(CardItem {
+         depth: 3,
+         node: CardLeaf::Text(UiText {
+            value: "│".to_owned(),
+            style: TextStyle::Label,
+            color: Some(0xFF6D_6F78),
+         }),
+      });
+   }
+   items.push(CardItem {
+      depth: 2,
+      node: CardLeaf::Column(container(Space::Xs, Align::Start, plain_style())),
+   });
+   items.push(CardItem {
+      depth: 3,
+      node: CardLeaf::Text(UiText {
+         value: format!("v{} · {}", index + 1, clock(version.time)),
+         style: TextStyle::Label,
+         color: Some(YELLOW),
+      }),
+   });
+   for line in version.content.lines() {
+      items.push(CardItem {
+         depth: 3,
+         node: CardLeaf::Text(UiText {
+            value: line.to_owned(),
+            style: TextStyle::Muted,
+            color: None,
+         }),
+      });
+   }
+   image_items(
+      items,
+      &version.attachments,
+      2,
+      (f64::from(IMAGE_MAX_WIDTH) * scale).round() as u32,
+   );
+}
+
 /// One earlier version as a single compact row: its label and first line.
 fn version_row(items: &mut Vec<CardItem>, index: usize, version: &EditVersion) {
    items.push(CardItem {
@@ -446,7 +525,17 @@ fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
       }),
    });
    for (index, version) in record.versions.iter().enumerate() {
-      version_row(&mut items, index, version);
+      if record.versions.len() <= TIMELINE_MAX {
+         timeline_version(
+            &mut items,
+            index,
+            version,
+            index + 1 == record.versions.len(),
+            scale,
+         );
+      } else {
+         version_row(&mut items, index, version);
+      }
    }
    if !record.versions.is_empty() {
       items.push(CardItem {
@@ -499,7 +588,11 @@ fn edited_card(versions: &[EditVersion], scale: f64) -> Vec<CardItem> {
       }),
    });
    for (index, version) in versions.iter().enumerate() {
-      version_row(&mut items, index, version);
+      if versions.len() <= TIMELINE_MAX {
+         timeline_version(&mut items, index, version, index + 1 == versions.len(), scale);
+      } else {
+         version_row(&mut items, index, version);
+      }
    }
    items
 }
