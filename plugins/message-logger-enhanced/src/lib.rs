@@ -1034,7 +1034,9 @@ impl Plugin for MessageLoggerEnhanced {
       DELETED.with_borrow(|deleted| {
          deleted.contains_key(&id).then(|| Rendered {
             pieces: Vec::new(),
-            tint: Some(wash(deleted_accent(), 0x33)),
+            // The host paints the message body text in this tint, so it
+            // takes the light text color rather than the accent wash.
+            tint: Some(deleted_text()),
          })
       })
    }
