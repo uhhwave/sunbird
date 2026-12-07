@@ -38,7 +38,7 @@ const MAX_LINKS: usize = 3;
 /// How much of the linked message's text a card carries.
 const BODY_MAX: usize = 500;
 /// The default widest a preview picture draws, in pixels.
-const IMAGE_MAX_WIDTH: u32 = 144;
+const IMAGE_MAX_WIDTH: u32 = 112;
 
 #[derive(sunbird_sdk::Settings)]
 struct Options {
@@ -195,12 +195,12 @@ fn container(gap: Space, align: Align, style: CardStyle) -> CardContainer {
 /// The card's own chrome: a translucent raised box capped at chat width.
 fn card_style(scale: f64) -> CardStyle {
    CardStyle {
-      padding: (8.0 * scale).round() as u32,
+      padding: (6.0 * scale).round() as u32,
       background: Some(0xB22B_2D31),
       border_color: Some(0xFF3F_4147),
       border_width: 1,
-      radius: 10,
-      max_width: Some((192.0 * scale).round() as u32),
+      radius: 8,
+      max_width: Some((160.0 * scale).round() as u32),
    }
 }
 
@@ -220,19 +220,19 @@ fn card_for(target: &Value, channel: Option<&str>, scale: f64) -> Option<Vec<Car
    }
    let mut items = vec![CardItem {
       depth: 0,
-      node: CardLeaf::Column(container(Space::Sm, Align::Start, card_style(scale))),
+      node: CardLeaf::Column(container(Space::Xs, Align::Start, card_style(scale))),
    }];
    items.push(CardItem {
       depth: 1,
-      node: CardLeaf::Row(container(Space::Sm, Align::Center, plain())),
+      node: CardLeaf::Row(container(Space::Xs, Align::Center, plain())),
    });
    if let Some(avatar) = author.as_ref().and_then(avatar_url) {
       items.push(CardItem {
          depth: 2,
          node: CardLeaf::Image(UiImage {
             url: avatar,
-            width: 40,
-            height: 40,
+            width: 32,
+            height: 32,
          }),
       });
    }
@@ -382,7 +382,7 @@ impl Plugin for MessageLinkEmbeds {
       // Sibling cards stack under one root column, divided between them.
       let mut items = vec![CardItem {
          depth: 0,
-         node: CardLeaf::Column(container(Space::Sm, Align::Start, card_style(scale()))),
+         node: CardLeaf::Column(container(Space::Xs, Align::Start, card_style(scale()))),
       }];
       for (index, card) in cards.into_iter().enumerate() {
          if index > 0 {

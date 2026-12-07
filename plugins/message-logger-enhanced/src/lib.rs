@@ -154,7 +154,7 @@ const STORE_KEY: &str = "deleted";
 const EDIT_STORE_KEY: &str = "edits";
 const SNAPSHOT_MAX: usize = 2000;
 const DELETED_MAX: usize = 500;
-const IMAGE_MAX_WIDTH: u32 = 144;
+const IMAGE_MAX_WIDTH: u32 = 112;
 
 #[derive(Clone)]
 struct Snapshot {
@@ -316,12 +316,12 @@ fn container(gap: Space, align: Align, style: CardStyle) -> sunbird::plugin::ui:
 
 fn box_style(background: u32, border: u32, scale: f64) -> CardStyle {
    CardStyle {
-      padding: (8.0 * scale).round() as u32,
+      padding: (6.0 * scale).round() as u32,
       background: Some(background),
       border_color: Some(border),
       border_width: 1,
       radius: 8,
-      max_width: Some((192.0 * scale).round() as u32),
+      max_width: Some((160.0 * scale).round() as u32),
    }
 }
 
@@ -379,7 +379,7 @@ fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
    let mut items = vec![CardItem {
       depth: 0,
       node: CardLeaf::Column(container(
-         Space::Sm,
+         Space::Xs,
          Align::Start,
          box_style(0x33FF_3B30, RED, scale),
       )),
@@ -467,7 +467,7 @@ fn edited_card(versions: &[EditVersion], scale: f64) -> Vec<CardItem> {
    let mut items = vec![CardItem {
       depth: 0,
       node: CardLeaf::Column(container(
-         Space::Sm,
+         Space::Xs,
          Align::Start,
          box_style(0x26FE_E75C, YELLOW, scale),
       )),
