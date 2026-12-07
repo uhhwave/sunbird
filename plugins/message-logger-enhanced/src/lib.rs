@@ -375,6 +375,51 @@ fn image_items(
    }
 }
 
+/// One earlier version as a single compact row: its label and first line.
+fn version_row(items: &mut Vec<CardItem>, index: usize, version: &EditVersion) {
+   items.push(CardItem {
+      depth: 1,
+      node: CardLeaf::Row(container(Space::Xs, Align::Center, plain_style())),
+   });
+   items.push(CardItem {
+      depth: 2,
+      node: CardLeaf::Text(UiText {
+         value: format!("v{}", index + 1),
+         style: TextStyle::Label,
+         color: Some(YELLOW),
+      }),
+   });
+   let text = version.content.replace('\n', " ");
+   let text = if text.chars().count() > 90 {
+      let mut cut = text.chars().take(90).collect::<String>();
+      cut.push('…');
+      cut
+   } else {
+      text
+   };
+   items.push(CardItem {
+      depth: 2,
+      node: CardLeaf::Text(UiText {
+         value: text,
+         style: TextStyle::Muted,
+         color: None,
+      }),
+   });
+   let cap = (f64::from(IMAGE_MAX_WIDTH) * scale()).round() as u32;
+   image_items(items, &version.attachments, 1, cap);
+}
+
+fn plain_style() -> CardStyle {
+   CardStyle {
+      padding: 0,
+      background: None,
+      border_color: None,
+      border_width: 0,
+      radius: 0,
+      max_width: None,
+   }
+}
+
 fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
    let mut items = vec![CardItem {
       depth: 0,
@@ -401,34 +446,7 @@ fn deleted_card(record: &DeletedRecord, scale: f64) -> Vec<CardItem> {
       }),
    });
    for (index, version) in record.versions.iter().enumerate() {
-      items.push(CardItem {
-         depth: 1,
-         node: CardLeaf::Divider,
-      });
-      items.push(CardItem {
-         depth: 1,
-         node: CardLeaf::Text(UiText {
-            value: format!("v{} · {}", index + 1, clock(version.time)),
-            style: TextStyle::Label,
-            color: Some(YELLOW),
-         }),
-      });
-      for line in version.content.lines() {
-         items.push(CardItem {
-            depth: 1,
-            node: CardLeaf::Text(UiText {
-               value: line.to_owned(),
-               style: TextStyle::Muted,
-               color: None,
-            }),
-         });
-      }
-      image_items(
-         &mut items,
-         &version.attachments,
-         1,
-         (f64::from(IMAGE_MAX_WIDTH) * scale).round() as u32,
-      );
+      version_row(&mut items, index, version);
    }
    if !record.versions.is_empty() {
       items.push(CardItem {
@@ -481,34 +499,7 @@ fn edited_card(versions: &[EditVersion], scale: f64) -> Vec<CardItem> {
       }),
    });
    for (index, version) in versions.iter().enumerate() {
-      items.push(CardItem {
-         depth: 1,
-         node: CardLeaf::Divider,
-      });
-      items.push(CardItem {
-         depth: 1,
-         node: CardLeaf::Text(UiText {
-            value: format!("v{} · {}", index + 1, clock(version.time)),
-            style: TextStyle::Label,
-            color: Some(YELLOW),
-         }),
-      });
-      for line in version.content.lines() {
-         items.push(CardItem {
-            depth: 1,
-            node: CardLeaf::Text(UiText {
-               value: line.to_owned(),
-               style: TextStyle::Muted,
-               color: None,
-            }),
-         });
-      }
-      image_items(
-         &mut items,
-         &version.attachments,
-         1,
-         (f64::from(IMAGE_MAX_WIDTH) * scale).round() as u32,
-      );
+      version_row(&mut items, index, version);
    }
    items
 }
