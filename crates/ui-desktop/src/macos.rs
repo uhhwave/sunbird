@@ -32,6 +32,7 @@ use crate::{
    Autostart,
    DesktopHost,
    Error,
+   Pick,
    TrayAction,
 };
 
@@ -189,17 +190,17 @@ impl DesktopHost for Host {
       spawn_reaped(Command::new("/usr/bin/open").arg("--").arg(target))
    }
 
-   fn pick_path(kind: &str) -> Option<PathBuf> {
+   fn pick_path(pick: &Pick) -> Option<PathBuf> {
+      let (title, extensions) = (pick.title, pick.extensions);
       // SAFETY: only reads the calling thread's identity.
       if unsafe { pthread_main_np() } != 0 {
          // SAFETY: on the main thread inside its run loop's autorelease pool.
-         return unsafe { pick_open_panel(kind) };
+         return unsafe { open_panel(title, extensions) };
       }
-      let kind = kind.to_owned();
       let (tx, rx) = mpsc::channel();
       on_main(move || {
          // SAFETY: on the main thread inside its autorelease pool.
-         let picked = unsafe { pick_open_panel(&kind) };
+         let picked = unsafe { open_panel(title, extensions) };
          let _ = tx.send(picked);
       });
       rx.recv().ok().flatten()
@@ -311,20 +312,8 @@ unsafe fn write_pasteboard(text: &str) -> bool {
 /// # Safety
 ///
 /// Must run on the main thread inside an autorelease pool.
-unsafe fn pick_open_panel(kind: &str) -> Option<PathBuf> {
+unsafe fn open_panel(title: &str, extensions: &[&str]) -> Option<PathBuf> {
    const MODAL_OK: isize = 1;
-   let (title, types) = match kind {
-      "js" => ("Install Sunbird Plugin (.js, .wasm)", &["js", "wasm"][..]),
-      "audio" => (
-         "Choose an audio file",
-         &["ogg", "opus", "mp3", "wav", "flac", "m4a", "aac"][..],
-      ),
-      "image" => (
-         "Choose an image",
-         &["png", "jpg", "jpeg", "gif", "webp"][..],
-      ),
-      _ => ("Choose a file", &[][..]),
-   };
    // SAFETY: on the main thread; every AppKit object is checked for nil.
    unsafe {
       let cls = class(c"NSOpenPanel");
@@ -339,13 +328,13 @@ unsafe fn pick_open_panel(kind: &str) -> Option<PathBuf> {
       send_bool(panel, sel(c"setCanChooseFiles:"), true);
       send_bool(panel, sel(c"setCanChooseDirectories:"), false);
       send_bool(panel, sel(c"setAllowsMultipleSelection:"), false);
-      if !types.is_empty() {
-         let array = send(class(c"NSMutableArray"), sel(c"array"));
-         if !array.is_null() {
-            for ext in types {
-               send_id(array, sel(c"addObject:"), ns_string(ext));
+      if !extensions.is_empty() {
+         let types = send(class(c"NSMutableArray"), sel(c"array"));
+         if !types.is_null() {
+            for ext in extensions {
+               send_id(types, sel(c"addObject:"), ns_string(ext));
             }
-            send_id(panel, sel(c"setAllowedFileTypes:"), array);
+            send_id(panel, sel(c"setAllowedFileTypes:"), types);
          }
       }
       let app = send(class(c"NSApplication"), sel(c"sharedApplication"));

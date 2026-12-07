@@ -22,7 +22,9 @@
 
 #[cfg(windows)] mod discord;
 #[cfg(windows)] mod http;
+#[cfg(any(windows, test))] mod loaders;
 #[cfg(windows)] mod shortcuts;
+#[cfg(any(windows, test))] mod version_info;
 
 #[cfg(windows)]
 fn main() {
@@ -91,6 +93,12 @@ mod windows {
       "phoenix-windows-aarch64.dll"
    } else {
       "phoenix-windows-x86_64.dll"
+   };
+   /// This loader's key in `version.json`'s `discord_loaders`.
+   const PLATFORM: &str = if cfg!(target_arch = "aarch64") {
+      "windows-aarch64"
+   } else {
+      "windows-x86_64"
    };
 
    const CREATE_SUSPENDED: u32 = 0x4;
@@ -589,7 +597,7 @@ mod windows {
       };
       let dll = if let Some(path) = &explicit {
          PathBuf::from(path)
-      } else if let Some(dll) = install(&local, &home, self_updated, channel(&local, asked)?)? {
+      } else if let Some(dll) = install(&local, &home, &app, self_updated, asked)? {
          dll
       } else {
          return Ok(());
@@ -777,13 +785,17 @@ mod windows {
    /// the launcher and `phoenix.dll` up to the site's versions. A failed
    /// update keeps what is already there, so Sunbird still starts offline.
    /// `None` when a newer launcher took over the start. A loader from another
-   /// channel than `channel` is replaced even with updates off.
+   /// channel than the one `asked` or saved is replaced even with updates off,
+   /// and a Discord build in `app` the newest loader no longer runs on gets
+   /// the one the site keeps for it.
    fn install(
       local: &Path,
       home: &Path,
+      app: &Path,
       self_updated: bool,
-      channel: Channel,
+      asked: Option<Channel>,
    ) -> misstep::Result<Option<PathBuf>> {
+      let channel = channel(local, asked)?;
       fs::create_dir_all(home)?;
       let launcher = home.join("sunbird.exe");
       // What the last self-update moved aside, once that launcher exited.
@@ -806,8 +818,8 @@ mod windows {
       if dll.is_file() && !auto && !switching {
          return Ok(Some(dll));
       }
-      let updated = site().and_then(|site| {
-         let site = channel.base(&site);
+      let updated = site().and_then(|root| {
+         let site = channel.base(&root);
          let manifest =
             crate::http::text(&format!("{site}/version.json"), Duration::from_secs(10))?;
          // A failed self-update never stops Discord from starting with this
@@ -819,7 +831,29 @@ mod windows {
          {
             return Ok(false);
          }
-         update(&site, &manifest, home, &dll).map(|()| true)
+         let build = crate::discord::effective(home, app);
+         let source = match build
+            .as_deref()
+            .and_then(|build| crate::loaders::mapped(&manifest, build, PLATFORM))
+         {
+            // Both channels' site keeps it at its root.
+            Some(old) => {
+               Source {
+                  url:     format!("{root}/loaders/{}/{LOADER_ASSET}", old.release),
+                  version: old.version,
+                  crc:     old.crc,
+               }
+            },
+            None => {
+               Source {
+                  url:     format!("{site}/plugins/{LOADER_ASSET}"),
+                  version: loader_version(&manifest).context("version.json has no loader")?,
+                  crc:     listed_crc(&manifest, LOADER_ASSET)
+                     .context("version.json lists no CRC-32 for the loader")?,
+               }
+            },
+         };
+         update(&source, home, &dll).map(|()| true)
       });
       match updated {
          Ok(false) => Ok(None),
@@ -927,30 +961,37 @@ mod windows {
          .is_some_and(|(a, b)| a == b)
    }
 
-   /// Downloads `phoenix.dll` when the site's loader version differs from the
-   /// one recorded beside it. A running Discord keeps the old DLL mapped,
+   /// The loader this start wants: the site's newest, or the one it keeps for
+   /// a Discord build the newest no longer runs on.
+   struct Source<'a> {
+      url:     String,
+      version: &'a str,
+      crc:     u32,
+   }
+
+   /// Downloads `phoenix.dll` when the wanted loader's version differs from
+   /// the one recorded beside it. A running Discord keeps the old DLL mapped,
    /// which Windows lets us rename but not overwrite.
-   fn update(site: &str, manifest: &str, home: &Path, dll: &Path) -> misstep::Result<()> {
-      let version = loader_version(manifest).context("version.json has no loader")?;
+   fn update(source: &Source<'_>, home: &Path, dll: &Path) -> misstep::Result<()> {
+      let version = source.version;
       let stamp = home.join("version.txt");
       if dll.is_file() && fs::read_to_string(&stamp).is_ok_and(|have| have.trim() == version) {
          return Ok(());
       }
-      let expected = listed_crc(manifest, LOADER_ASSET)
-         .context("version.json lists no CRC-32 for the loader")?;
+      let expected = source.crc;
       // Per process, so a second launch mid-download writes its own file.
       let fresh = home.join(format!("phoenix.dll.{}.new", std::process::id()));
       // Discord waits on this download. With a DLL to fall back on, a slow one
       // gives up sooner; a first install has nothing else, so it keeps trying.
       let attempts = if dll.is_file() { 1 } else { 3 };
-      let url = format!("{site}/plugins/{LOADER_ASSET}");
-      let mut downloaded = crate::http::download(&url, &fresh, Duration::from_secs(60));
+      let url = &source.url;
+      let mut downloaded = crate::http::download(url, &fresh, Duration::from_secs(60));
       for _ in 1..attempts {
          if downloaded.is_ok() {
             break;
          }
          thread::sleep(Duration::from_secs(2));
-         downloaded = crate::http::download(&url, &fresh, Duration::from_secs(60));
+         downloaded = crate::http::download(url, &fresh, Duration::from_secs(60));
       }
       if let Err(err) = downloaded {
          let _ = fs::remove_file(&fresh);

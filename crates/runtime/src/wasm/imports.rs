@@ -2092,6 +2092,7 @@ fn button_of(node: &NodeData) -> Option<ButtonSpec> {
    Some(ButtonSpec {
       label:    button.label.clone(),
       icon:     button.icon.clone().map(IconSpec::from),
+      style:    button.style.into(),
       active:   button.active,
       disabled: button.disabled,
       menu,

@@ -34,7 +34,7 @@ A rebase rewrites the commit, so a signed commit that Gerrit rebases lands unsig
 
 ## Prerelease
 
-Changes can be tested on the `prerelease` branch before they reach `main`. Upload to it with `jj gerrit upload -r <rev> --remote-branch prerelease` (or `git push gerrit HEAD:refs/for/prerelease`). Once submitted there, CI builds it and publishes it to the prerelease update channel, without a release. A maintainer later cherry-picks the change onto `main`, keeping its `Change-Id`, and submits it there for the next release.
+Changes can be tested on the `prerelease` branch before they reach `main`. Maintainers push it straight to GitHub rather than through Gerrit. Each push is built, its site archive is attached to the rolling `prerelease-build` GitHub release, and the site then serves it on the prerelease update channel. Changes reach `main` through Gerrit as usual and ship in the next release.
 
 To try prereleases, turn on Prerelease Channel in Sunbird's Updater tab on desktop and restart Discord, or Update channel in Sunbird's settings on Android and tap Update. If a prerelease won't start, switch back without the app: run the installer again with `--channel stable` (`curl -fsSL https://assets.sunbird.tools/plugins/sunbird-linux.sh | sh -s -- --channel stable`, the same for `sunbird-macos.sh`), or on Windows run `%LOCALAPPDATA%\Sunbird\sunbird.exe --channel stable`.
 

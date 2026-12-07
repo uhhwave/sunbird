@@ -72,6 +72,7 @@ world plugin {
    export card-handler;
    export menu-handler;
    export commands-handler;
+   export arguments-handler;
    export gateway-handler;
    export rewrite-handler;
    export discord-handler;

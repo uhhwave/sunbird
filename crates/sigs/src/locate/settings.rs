@@ -283,7 +283,7 @@ pub struct SidebarGroup {
    pub after:     usize,
    pub kind:      usize,
    pub separator: u32,
-   pub icons:     [u16; 4],
+   pub icons:     [u16; 5],
 }
 
 pub fn settings_sidebar_group(ix: &Index<'_>, rows: &SidebarRows) -> Found<SidebarGroup> {
@@ -346,8 +346,14 @@ pub fn settings_sidebar_group(ix: &Index<'_>, rows: &SidebarRows) -> Found<Sideb
       after,
       kind,
       separator,
-      icons: ["Settings", "PuzzlePiece", "Globe", "Download"]
-         .map(|name| mana_icon(ix, name).unwrap_or(rows.gear)),
+      icons: [
+         "Settings",
+         "PuzzlePiece",
+         "PaintPalette",
+         "Globe",
+         "Download",
+      ]
+      .map(|name| mana_icon(ix, name).unwrap_or(rows.gear)),
    })
 }
 

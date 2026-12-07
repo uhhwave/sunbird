@@ -177,6 +177,46 @@ brand=4
 fetch() { /usr/bin/curl -fsSL --proto $proto --proto-redir =https "\$@" 2>/dev/null; }
 # CRC-32 as version.json lists it: gzip's trailer holds it, little-endian.
 crc32() { gzip -c <"\$1" | tail -c8 | od -An -N4 -tu4 | tr -d ' \\n'; }
+# "<release> <version> <crc>" of the loader version.json's discord_loaders
+# keeps for Discord build \$1 on platform \$2, the last release that ran on a
+# build the newest no longer does. The map comes last in version.json and
+# pretty-printed (web/tools/bundle-plugins.ts), one key per line.
+mapped() {
+   printf '%s\n' "\$manifest" | /usr/bin/awk -v build="\"\$1\":" -v key="\"\$2\":" '
+      { line = \$0; gsub(/[ \t\r]/, "", line) }
+      !map { if (line == "\"discord_loaders\":{") { map = 1; depth = 1 }; next }
+      {
+         if (depth == 1 && index(line, build) == 1) entry = 1
+         if (entry && depth == 2 && index(line, "\"release\":\"") == 1) { release = substr(line, 12); sub(/".*/, "", release) }
+         if (entry && depth == 2 && index(line, "\"version\":\"") == 1) { version = substr(line, 12); sub(/".*/, "", version) }
+         if (entry && depth == 3 && index(line, key) == 1) { crc = substr(line, length(key) + 1); sub(/[^0-9].*/, "", crc) }
+         depth += gsub(/[{]/, "", line) - gsub(/[}]/, "", line)
+         if ((entry && depth == 1) || depth <= 0) exit
+      }
+      END { if (release != "" && version != "" && crc != "") print release, version, crc }'
+}
+# A bundle's build as Sunbird's runtime reads it: the release and build
+# number, or the build alone once it carries the release (2.0.100825).
+bundle_build() {
+   short=\$(/usr/bin/plutil -extract CFBundleShortVersionString raw "\$1/Contents/Info.plist" 2>/dev/null) &&
+      number=\$(/usr/bin/plutil -extract CFBundleVersion raw "\$1/Contents/Info.plist" 2>/dev/null) || return 0
+   case \$number in
+      *.*) echo "\$number" ;;
+      *) echo "\$short.\$number" ;;
+   esac
+}
+bundle_version() { /usr/bin/plutil -extract CFBundleVersion raw "\$1/Contents/Info.plist" 2>/dev/null; }
+version_gt() {
+   [ -n "\$1" ] && [ -n "\$2" ] && /usr/bin/awk -v a="\$1" -v b="\$2" 'BEGIN {
+      na = split(a, pa, "."); nb = split(b, pb, ".");
+      n = (na > nb) ? na : nb;
+      for (i = 1; i <= n; i++) {
+         va = pa[i] + 0; vb = pb[i] + 0;
+         if (va != vb) exit (va > vb) ? 0 : 1;
+      }
+      exit 1;
+   }'
+}
 fail() {
    /usr/bin/osascript -e 'on run argv' -e 'display alert "Sunbird" message (item 1 of argv)' \\
       -e 'end run' -- "\$1" >/dev/null 2>&1
@@ -236,12 +276,36 @@ if [ -n "\$crc" ] && [ "\${1:-}" != --update ] && [ -z "\${SUNBIRD_SELF_UPDATED:
    rm -f "\$tmp"
 fi
 unset SUNBIRD_SELF_UPDATED
+# The Discord build this start runs: the copy, when Discord's updater left a
+# newer build in it than Discord Phoenix has (the rebuild below keeps it), else
+# Discord Phoenix's. One the newest loader no longer runs on gets the last
+# loader that did, which the site keeps at its root for every channel.
+build=\$(bundle_build "\$discord")
+if [ -d "\$copy" ] && version_gt "\$(bundle_version "\$copy")" "\$(bundle_version "\$discord")"; then
+   build=\$(bundle_build "\$copy")
+fi
+case \$build in *[!0-9.]* | .* | *.) build= ;; esac
+from=\$base/plugins/libphoenix-macos-\$arch.dylib
+want=\$(printf '%s\\n' "\$manifest" | sed -n "s/.*\"libphoenix-macos-\$arch.dylib\": *\([0-9]*\).*/\1/p")
+old=
+[ -n "\$build" ] && [ -n "\$version" ] && old=\$(mapped "\$build" "macos-\$arch")
+case \$old in
+   v[0-9]*' '*' '[0-9]*)
+      release=\${old%% *} rest=\${old#* }
+      case \$release\${rest%% *} in
+         *[!A-Za-z0-9.-]*) ;;
+         *)
+            version=\${rest%% *} want=\${rest#* }
+            from=\$site/loaders/\$release/libphoenix-macos-\$arch.dylib
+            ;;
+      esac
+      ;;
+esac
 if [ -n "\$version" ] && { ! loader_fits || [ "\$version" != "\$(cat "\$home/version" 2>/dev/null)" ]; }; then
    # dyld refuses to start Discord when the inserted library isn't one, so a
    # captive portal's page must never replace it.
-   want=\$(printf '%s\\n' "\$manifest" | sed -n "s/.*\"libphoenix-macos-\$arch.dylib\": *\([0-9]*\).*/\1/p")
    tmp=\$(mktemp "\$home/libphoenix.dylib.XXXXXX")
-   if fetch --max-time 60 -o "\$tmp" "\$base/plugins/libphoenix-macos-\$arch.dylib" &&
+   if fetch --max-time 60 -o "\$tmp" "\$from" &&
       [ -n "\$want" ] && [ "\$(crc32 "\$tmp")" = "\$want" ]; then
       mv "\$tmp" "\$home/libphoenix.dylib"
       echo "\$version" >"\$home/version"
@@ -255,18 +319,6 @@ fi
 # Rebuilt when Discord's executable changed, or when the copy lost its ad hoc
 # signature, which Discord's updater would put back. An update the updater
 # installed into the copy is newer than Discord Phoenix, so it is kept.
-bundle_version() { /usr/bin/plutil -extract CFBundleVersion raw "\$1/Contents/Info.plist" 2>/dev/null; }
-version_gt() {
-   [ -n "\$1" ] && [ -n "\$2" ] && /usr/bin/awk -v a="\$1" -v b="\$2" 'BEGIN {
-      na = split(a, pa, "."); nb = split(b, pb, ".");
-      n = (na > nb) ? na : nb;
-      for (i = 1; i <= n; i++) {
-         va = pa[i] + 0; vb = pb[i] + 0;
-         if (va != vb) exit (va > vb) ? 0 : 1;
-      }
-      exit 1;
-   }'
-}
 needs_rebuild() {
    [ "\$stamp" != "\$(cat "\$home/stamp" 2>/dev/null)" ] ||
       ! /usr/bin/codesign -dv "\$copy" 2>&1 | grep -q 'Signature=adhoc'

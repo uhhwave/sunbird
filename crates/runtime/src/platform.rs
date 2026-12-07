@@ -33,6 +33,7 @@ use crate::{
       StoreError,
    },
    update::{
+      LoaderUpdates,
       Slot,
       Update,
    },
@@ -64,6 +65,8 @@ pub enum IconSpec {
 pub struct ButtonSpec {
    pub label:    String,
    pub icon:     Option<IconSpec>,
+   /// `Danger` draws an icon button in the theme's danger color.
+   pub style:    ButtonStyle,
    /// Drawn in the accent tint, like a toggle that is on.
    pub active:   bool,
    pub disabled: bool,
@@ -670,7 +673,12 @@ pub struct WasmCommand {
    pub description: String,
    pub icon:        Option<IconSpec>,
    pub plugin:      String,
+   /// The named options `register-with-options` declared. Empty for plain
+   /// `register` and `declare` commands.
    pub options:     Vec<WasmCommandOption>,
+   /// What `declare` declared, or `None` for a `register`ed command, which
+   /// takes the text typed after its name.
+   pub parameters:  Option<Vec<crate::arguments::Parameter>>,
 }
 
 /// One named option a wasm slash command declared.
@@ -765,6 +773,9 @@ pub trait Platform: Sync {
    /// saved choices yet.
    fn started(&self, first_run: bool, plugins: &[String]);
 
+   /// A plugin was turned on or off, installed, or removed after the start.
+   fn plugins_changed(&self) {}
+
    /// Redraws the settings pages, after what they show changed.
    fn refresh(&self);
 
@@ -787,13 +798,19 @@ pub trait Platform: Sync {
    ) {
    }
 
-   /// Whether the site's loader updates this install, so site plugins wait
-   /// for it.
-   fn updates_loader(&self) -> bool {
-      false
+   /// The Discord build this runs in, as `web/discord.json` and the site's
+   /// `discord_loaders` name it, when the platform reads one.
+   fn discord_build(&self) -> Option<String> {
+      None
    }
 
-   /// How the user gets a newer loader when [`Self::updates_loader`] is false.
+   /// What replaces the running loader with the site's newer one.
+   fn loader_updates(&self) -> LoaderUpdates {
+      LoaderUpdates::ByHand
+   }
+
+   /// How the user gets a newer loader when [`Self::loader_updates`] is
+   /// [`LoaderUpdates::ByHand`].
    fn loader_update_hint(&self) -> &'static str {
       "restart Sunbird to update"
    }

@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "game-activity-toggle"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "sunbird-sdk-macros",
  "talc",
@@ -716,7 +716,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk-macros"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "proc-macro2",
  "quote",

@@ -182,6 +182,16 @@ fn save() -> Result<(), String> {
    phoenix_ui_desktop::set_autostart(config.autostart()).map_err(|err| err.to_string())
 }
 
+/// Saves `channel` as the one the launcher starts from next, keeping the
+/// old one when it can't be saved. Blocks on the file and login entry.
+pub fn save_channel(channel: Channel) -> Result<(), String> {
+   let before = load().channel;
+   update(|config| config.channel = channel);
+   save().inspect_err(|_| update(|config| config.channel = before))?;
+   log::info!("update channel: {} from the next start", channel.name());
+   Ok(())
+}
+
 /// Saves the current config, logging and toasting what failed.
 pub fn save_or_report() {
    if let Err(err) = save() {

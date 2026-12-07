@@ -11,7 +11,9 @@ use exports::sunbird::plugin::{
 use sunbird::plugin::{
    commands::{
       Command,
-      register,
+      Parameter,
+      ParameterKind,
+      declare,
    },
    entities::Message,
    json::{
@@ -752,7 +754,7 @@ struct GifNames;
 #[sunbird_sdk::plugin(
    grants: [messages, http],
    description: "Names your GIFs so :name: in a message sends them, with a library of every name",
-   version: "1.0.0",
+   version: "1.0.1",
    author: "vimjoyer",
 )]
 impl Plugin for GifNames {
@@ -799,22 +801,28 @@ impl Plugin for GifNames {
       })
       .ok();
       let send = hook_send(Hook::Sending.into());
-      let gif = register(Hook::GifCommand.into(), "gif", "Sends one of your named GIFs", None)
-         .inspect_err(|err| {
-            sunbird::plugin::log::write(
-               sunbird::plugin::log::Level::Warn,
-               &format!("/gif is unavailable ({err:?})"),
-            );
-         })
-         .ok();
-      let gifs = register(Hook::LibraryCommand.into(), "gifs", "Opens your named GIFs", None)
-         .inspect_err(|err| {
-            sunbird::plugin::log::write(
-               sunbird::plugin::log::Level::Warn,
-               &format!("/gifs is unavailable ({err:?})"),
-            );
-         })
-         .ok();
+      let command = |tag: Hook, name: &str, description: &str, parameters: &[Parameter]| {
+         declare(tag.into(), name, description, None, parameters)
+            .inspect_err(|err| {
+               sunbird::plugin::log::write(
+                  sunbird::plugin::log::Level::Warn,
+                  &format!("/{name} is unavailable ({err:?})"),
+               );
+            })
+            .ok()
+      };
+      let gif = command(
+         Hook::GifCommand,
+         "namedgif",
+         "Sends one of your named GIFs",
+         &[Parameter {
+            name:        "name".to_owned(),
+            description: "The GIF's name".to_owned(),
+            kind:        ParameterKind::Text,
+            required:    true,
+         }],
+      );
+      let gifs = command(Hook::LibraryCommand, "gifs", "Opens your named GIFs", &[]);
       HELD.with_borrow_mut(|held| {
          held._name = name;
          held._picker = picker;
@@ -908,7 +916,7 @@ impl Plugin for GifNames {
       }
       let name = args.trim().trim_matches(':');
       if name.is_empty() {
-         return Outcome::Reply("Name a GIF, like /gif jolly. /gifs lists them".to_owned());
+         return Outcome::Reply("Name a GIF, like /namedgif jolly. /gifs lists them".to_owned());
       }
       match find(name) {
          Some(gif) => Outcome::Send(gif.url),

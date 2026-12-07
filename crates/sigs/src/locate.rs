@@ -424,6 +424,7 @@ pub(crate) struct Copied {
    pub step: usize,
    /// Where it copies to.
    pub dest: Val,
+   pub src:  Val,
    pub len:  usize,
 }
 
@@ -433,8 +434,9 @@ pub(crate) struct Copied {
 #[cfg(desktop_locators)]
 pub(crate) fn copies(ix: &Index<'_>, steps: &[Step], regs: &[Regs]) -> Vec<Copied> {
    const RDI: Reg = 7;
+   const RSI: Reg = 6;
    const RCX: Reg = 1;
-   let (Some(dest), Some(len)) = (ix.isa.arg(0), ix.isa.arg(2)) else {
+   let (Some(dest), Some(src), Some(len)) = (ix.isa.arg(0), ix.isa.arg(1), ix.isa.arg(2)) else {
       return Vec::new();
    };
    let repeats = |step: &Step| {
@@ -459,10 +461,10 @@ pub(crate) fn copies(ix: &Index<'_>, steps: &[Step], regs: &[Regs]) -> Vec<Copie
          {
             return None;
          }
-         let (to, bytes) = match step.native {
-            Native::X86(iced_x86::Mnemonic::Movsb) if repeats(step) => (RDI, RCX),
-            Native::Arm64(Insn::Br { .. }) => (dest, len),
-            _ if flow::calls(step) || matches!(step.op, Op::Jump(_)) => (dest, len),
+         let (to, from, bytes) = match step.native {
+            Native::X86(iced_x86::Mnemonic::Movsb) if repeats(step) => (RDI, RSI, RCX),
+            Native::Arm64(Insn::Br { .. }) => (dest, src, len),
+            _ if flow::calls(step) || matches!(step.op, Op::Jump(_)) => (dest, src, len),
             _ => return None,
          };
          let Val::Imm(bytes) = regs[at][usize::from(bytes)] else {
@@ -471,6 +473,7 @@ pub(crate) fn copies(ix: &Index<'_>, steps: &[Step], regs: &[Regs]) -> Vec<Copie
          Some(Copied {
             step: at,
             dest: regs[at][usize::from(to)],
+            src:  regs[at][usize::from(from)],
             len:  usize::try_from(bytes).ok()?,
          })
       })

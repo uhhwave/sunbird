@@ -1,79 +1,130 @@
 #!/bin/sh
-# Assembles what GitHub Pages serves at assets.sunbird.tools. A Pages deploy
-# replaces the whole site, so each one carries both update channels: the one
-# just built, and the other as the live site serves it.
+# Assembles what GitHub Pages serves at assets.sunbird.tools from GitHub
+# Releases: the latest release's site.tar.gz at the root (stable) and the
+# prerelease-build release's under prerelease/, each beside its archive,
+# which sunbird-tools/site builds from.
 #
-#   sh scripts/assemble-site.sh <stable|prerelease> <built> <dist>
+# Each archive's discord.json (the Discord builds that channel's release is
+# tested with) goes beside its version.json. Archives built before they held
+# one (v0.7.1) serve none, and the runtime then reads stable's pins from
+# update.sunbird.tools: a copy of a branch's web/discord.json taken now could
+# pin builds the archived loader was never tested with.
 #
-# <built> holds the channel's pkg/, plugins/ and version.json. Stable goes at
-# the root and prerelease under prerelease/, each beside the site.tar.gz that
-# sunbird-tools/site builds from. LIVE overrides the live site (a local server
-# for testing), and NONCE keys the fetch past the CDN's cache.
+#   sh scripts/assemble-site.sh <dist>
 #
-# The other channel must come along, or the deploy fails: stable always, and
-# prerelease once channels.txt says the site has it, so deploys from main
-# work before the first prerelease one.
+# The latest release must be a published v* release holding an archive, or
+# nothing deploys. Without a prerelease-build release stable deploys alone.
+#
+# Either channel's version.json may map a Discord build to an older release's
+# loaders (`discord_loaders`), which go into loaders/<release>/ at the root
+# for the launchers of both channels, unpacked from that release's
+# site.tar.gz (scripts/old-loaders.sh) and checked against the CRC-32 the map
+# lists. They stay out of the channels' archives.
+# Releases are read with gh (GH_TOKEN) from GITHUB_REPOSITORY, so a fake gh
+# early on PATH runs this offline.
 set -eu
 
-channel=${1:-} built=${2:-} dist=${3:-}
-live=${LIVE:-https://assets.sunbird.tools}
-nonce=${NONCE:-$(date +%s)}
-case $channel in
-   stable) here=$dist there=$dist/prerelease other=prerelease from=$live/prerelease ;;
-   prerelease) here=$dist/prerelease there=$dist other=stable from=$live ;;
+dist=${1:-}
+repo=${GITHUB_REPOSITORY:-sunbird-tools/sunbird}
+[ -n "$dist" ] || { echo "usage: $0 <dist>" >&2; exit 1; }
+fields='[.tag_name, .draft, .prerelease, any(.assets[]; .name == "site.tar.gz")] | map(tostring) | @tsv'
+
+# The Windows launcher updates itself from releases/latest, so it must stay a
+# stable release, and a release still in draft never deploys.
+line=$(gh api "repos/$repo/releases/latest" --jq "$fields")
+tab=$(printf '\t')
+IFS=$tab read -r latest draft prerel has <<EOF
+$line
+EOF
+case $latest in
+   v*) ;;
    *)
-      echo "usage: $0 <stable|prerelease> <built> <dist>" >&2
+      echo "releases/latest is $latest, which the Windows launcher would update from" >&2
       exit 1
       ;;
 esac
-for part in pkg plugins version.json; do
-   [ -e "$built/$part" ] || { echo "$built has no $part" >&2; exit 1; }
-done
+if [ "$draft" != false ] || [ "$prerel" != false ]; then
+   echo "releases/latest ($latest) is a draft or a prerelease" >&2
+   exit 1
+fi
+if [ "$has" != true ]; then
+   echo "$latest has no site.tar.gz yet, so stable would be lost" >&2
+   exit 1
+fi
 
-# Prints the HTTP status, with the body in $2. curl fails on no answer at all.
-get() { curl -sS -L --retry 3 -H 'Cache-Control: no-cache' -o "$2" -w '%{http_code}' "$1?nonce=$nonce"; }
+# Listed first, so a failed request fails here rather than reading as no release.
+releases=$(gh api --paginate "repos/$repo/releases?per_page=100" --jq ".[] | $fields")
+pre=$(printf '%s\n' "$releases" | awk -F '\t' '$1 == "prerelease-build" { print $4; exit }')
+case $pre in
+   '') echo "There is no prerelease-build release yet, deploying stable alone." ;;
+   true) pre='prerelease-build' ;;
+   *)
+      echo "The prerelease-build release has no site.tar.gz, so prerelease would be lost" >&2
+      exit 1
+      ;;
+esac
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-status=$(get "$from/site.tar.gz" "$work/site.tar.gz")
-case $status in
-   200) ;;
-   404)
-      if [ "$other" = stable ]; then
-         echo "$from/site.tar.gz is missing, so stable would be lost" >&2
-         exit 1
-      fi
-      listed=$(get "$live/channels.txt" "$work/channels.txt")
-      if [ "$listed" = 200 ] && grep -qx prerelease "$work/channels.txt"; then
-         echo "$from/site.tar.gz is missing, but channels.txt lists prerelease" >&2
-         exit 1
-      fi
-      echo "The site has no prerelease channel yet, deploying stable alone."
-      other=
-      ;;
-   *)
-      echo "$from/site.tar.gz answered HTTP $status" >&2
-      exit 1
-      ;;
-esac
-
-rm -rf "$dist"
-mkdir -p "$here"
-touch "$dist/.nojekyll"
-cp -R "$built/pkg" "$built/plugins" "$built/version.json" "$here/"
-tar czf "$here/site.tar.gz" -C "$built" pkg plugins version.json
-if [ -n "$other" ]; then
-   mkdir -p "$there"
+# Downloads a release's archive into $work/<tag> beside its named members.
+fetch() {
+   mkdir "$work/$1"
+   gh release download "$1" --repo "$repo" --pattern site.tar.gz --dir "$work/$1"
    # Named members only, so a stray path in the archive goes nowhere.
-   tar xzf "$work/site.tar.gz" -C "$there" pkg plugins version.json
-   grep -q '"loader"' "$there/version.json" || {
-      echo "$from/site.tar.gz has no loader in its version.json" >&2
+   tar xzf "$work/$1/site.tar.gz" -C "$work/$1" pkg plugins version.json
+   grep -q '"loader"' "$work/$1/version.json" || {
+      echo "$1's site.tar.gz has no loader in its version.json" >&2
       exit 1
    }
-   cp "$work/site.tar.gz" "$there/site.tar.gz"
+   if tar tzf "$work/$1/site.tar.gz" | grep -qx discord.json; then
+      tar xzf "$work/$1/site.tar.gz" -C "$work/$1" discord.json
+      jq -e .distros "$work/$1/discord.json" >/dev/null || {
+         echo "$1's site.tar.gz has a discord.json without distros" >&2
+         exit 1
+      }
+   else
+      echo "$1's site.tar.gz has no discord.json, so its channel serves none."
+   fi
+}
+fetch "$latest"
+stable=$work/$latest
+prerelease=
+if [ -n "$pre" ]; then
+   fetch "$pre"
+   prerelease=$work/$pre
 fi
-{
-   echo stable
-   if [ "$channel" = prerelease ] || [ -n "$other" ]; then echo prerelease; fi
-} >"$dist/channels.txt"
-echo "Assembled $channel${other:+ with $other from $from} in $dist"
+
+rm -rf "$dist"
+mkdir -p "$dist"
+touch "$dist/.nojekyll"
+# Copies a channel's files from its unpacked archive $1 into $2.
+place() {
+   cp -R "$1/pkg" "$1/plugins" "$1/version.json" "$1/site.tar.gz" "$2/"
+   [ ! -f "$1/discord.json" ] || cp "$1/discord.json" "$2/"
+}
+place "$stable" "$dist"
+if [ -n "$prerelease" ]; then
+   mkdir "$dist/prerelease"
+   place "$prerelease" "$dist/prerelease"
+fi
+# Loaders older builds of Discord still need, for both channels.
+maps="$dist/version.json${prerelease:+ $dist/prerelease/version.json}"
+# shellcheck disable=SC2086 # one path per word, neither has spaces
+olds=$(jq -r -s '[.[].discord_loaders // {} | .[].release] | unique | .[]' $maps)
+if [ -n "$olds" ]; then
+   # shellcheck disable=SC2086 # one release tag per word
+   sh "$(dirname "$0")/old-loaders.sh" "$dist/loaders" $olds
+   # shellcheck disable=SC2086 # as above
+   jq -r -s '.[].discord_loaders // {} | .[] | .release as $r | .crcs | to_entries[] | "\($r) \(.key) \(.value)"' $maps |
+      sort -u | while read -r release platform crc; do
+         file=
+         for found in "$dist/loaders/$release"/*"phoenix-$platform".*; do
+            [ -f "$found" ] && file=$found && break
+         done
+         if [ -z "$file" ] || [ "$(gzip -c <"$file" | tail -c8 | od -An -N4 -tu4 | tr -d ' \n')" != "$crc" ]; then
+            echo "loaders/$release has no $platform loader with CRC-32 $crc" >&2
+            exit 1
+         fi
+      done
+fi
+echo "Assembled stable from $latest${pre:+ and prerelease from $pre}${olds:+, old loaders from $(printf '%s' "$olds" | tr '\n' ' ')} in $dist ($(du -sm "$dist" | cut -f1) MB)"
