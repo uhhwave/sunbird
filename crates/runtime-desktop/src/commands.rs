@@ -463,10 +463,10 @@ fn answered(body: &[u8]) -> Option<serde_json::Value> {
    // client drew, so say which correlation the request offered: an unhappy
    // answer here means Discord sent neither field and no reply can match.
    let describe = |value: &Option<serde_json::Value>| match value {
-      Some(serde_json::Value::String(text)) => format!("string:{text}"),
-      Some(serde_json::Value::Number(number)) => format!("number:{number}"),
-      Some(_) => "other".to_owned(),
-      None => "none".to_owned(),
+      Some(serde_json::Value::String(_)) => "string",
+      Some(serde_json::Value::Number(_)) => "number",
+      Some(_) => "other",
+      None => "none",
    };
    log::info!(
       "interaction: answering with nonce={} id={}",

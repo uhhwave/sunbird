@@ -457,13 +457,6 @@ fn flush(gateway: &Gateway, store: *mut c_void, ctx: *mut c_void, rest: [u64; RE
       // runs inside, and the event borrows strings that outlive the call.
       let original = gateway.original(event);
       let result = unsafe { original(store, &raw const synthetic, ctx) };
-      if *name == "INTERACTION_SUCCESS" {
-         log::info!(
-            "interaction: flushed success ok={} data={}",
-            result.is(gateway.ok),
-            data
-         );
-      }
       if result.is(gateway.ok) {
          continue;
       }
@@ -661,9 +654,6 @@ unsafe fn run_detour(
    let Some(data) = data() else {
       return call(event);
    };
-   if name == "INTERACTION_SUCCESS" || name == "INTERACTION_FAILURE" {
-      log::info!("interaction: genuine {name} data={}", &data[..data.len().min(300)]);
-   }
    HANDLING.set(Some(Handling {
       store,
       ctx,
