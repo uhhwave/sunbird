@@ -46,6 +46,8 @@ page.
 | VoiceDownload | Vencord `voiceDownload` | ported | `plugins/voice-download`, wasm, message action that opens an audio attachment in the browser or copies its link |
 | VoiceMessages | Vencord `voiceMessages` | partial | `plugins/voice-message`, wasm, desktop only. Picks an audio file, uploads it, and sends it with the voice-message flag, duration and waveform. Recording needs a microphone and `MediaRecorder`, which wasm plugins do not get; files that are not OggOpus may not play on iOS. |
 | CustomIdle | Vencord `customIdle` | partial | `plugins/custom-idle`, wasm, desktop only. Polls the host's input idle time and sets the account status through the settings endpoint. Discord's native timer still runs underneath, so timeouts above ten minutes change nothing, 0 cannot disable native idle, and activity can still bring you online underneath a remain-idle setting. |
+| KeepEverything | Equicord `keepEverything` | ported | `plugins/keep-everything`, wasm, drops delete events locally so received messages stay visible on this client |
+| ForceDownload | Vencord `forceDownload` | ported | `plugins/force-download`, wasm, message action that opens or copies attachment links with the download flag |
 
 ## Skipped
 

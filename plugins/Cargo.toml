@@ -51,6 +51,8 @@ members  = [
   "valid-user",
   "view-icons",
   "view-raw",
+  "force-download",
+  "keep-everything",
   "character-counter",
   "custom-idle",
   "voice-download",
