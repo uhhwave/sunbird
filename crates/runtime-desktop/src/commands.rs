@@ -31,9 +31,16 @@ use crate::{
    js,
 };
 
-/// The Sunbird app's id. Discord has no app with it, and the index only needs
-/// a snowflake.
-const APP_ID: &str = "1";
+/// The Sunbird app's id, and the ceiling its command ids count down from.
+///
+/// A snowflake's top bits are milliseconds since 2015-01-01, so ids below
+/// 2^22 date from the first millisecond of Discord's epoch, months before it
+/// made its first id, and no app or command can have one. The bottom of the
+/// range is taken on the client: Phoenix keeps app id 1 for its built-in
+/// commands and runs a picked app-1 command as the built-in of its name (a
+/// plugin `/gif` became Discord's GIF search, which wants a `query` option, and
+/// did nothing), so Sunbird takes the top.
+const APP_ID: u64 = (1 << 22) - 1;
 
 /// A plugin command as the index lists it.
 #[derive(Clone)]
@@ -206,7 +213,7 @@ struct Index {
 
 #[derive(Serialize)]
 struct App {
-   id:          &'static str,
+   id:          String,
    name:        &'static str,
    description: &'static str,
    icon:        Option<&'static str>,
@@ -218,7 +225,7 @@ struct Command<'a> {
    id:                         String,
    #[serde(rename = "type")]
    kind:                       u8,
-   application_id:             &'static str,
+   application_id:             String,
    version:                    &'static str,
    name:                       &'a str,
    description:                &'a str,
@@ -285,18 +292,18 @@ fn add_entries(body: Vec<u8>) -> Vec<u8> {
       return body;
    };
    let app = App {
-      id:          APP_ID,
+      id:          APP_ID.to_string(),
       name:        "Sunbird",
       description: "",
       icon:        None,
       flags:       "0",
    };
    let entries = entries();
-   let commands = entries.iter().enumerate().map(|(at, entry)| {
+   let commands = entries.iter().zip(1..).map(|(entry, below)| {
       Command {
-         id:                         (at + 2).to_string(),
+         id:                         APP_ID.saturating_sub(below).to_string(),
          kind:                       CHAT_INPUT,
-         application_id:             APP_ID,
+         application_id:             APP_ID.to_string(),
          version:                    "1",
          name:                       &entry.name,
          description:                if entry.description.is_empty() {
@@ -409,7 +416,8 @@ pub fn intercept(method: &str, path: &str, body: &[u8]) -> Option<Answer> {
       return None;
    }
    let interaction = serde_json::from_slice::<Interaction>(body).ok()?;
-   if &*interaction.application_id.as_str() != APP_ID {
+   // Phoenix writes the id back as it parsed it, so it is compared as a number.
+   if interaction.application_id.as_str().parse::<u64>() != Ok(APP_ID) {
       return None;
    }
    let name = interaction.data.name;
