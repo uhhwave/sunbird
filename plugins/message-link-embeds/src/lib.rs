@@ -26,9 +26,10 @@ const MAX_LINKS: usize = 3;
 /// How much of the linked message's text an embed carries.
 const DESCRIPTION_MAX: usize = 1000;
 
-/// A Discord message link found in `text`: its channel, message and the
-/// text as written.
+/// A Discord message link found in `text`: its guild, channel, message
+/// and the text as written.
 struct Link {
+   guild:   Option<u64>,
    channel: u64,
    message: u64,
    written: String,
@@ -59,10 +60,11 @@ fn parse_link(text: &str) -> Option<Link> {
    if parts.next()? != "channels" {
       return None;
    }
-   let _guild = parts.next()?;
+   let guild = parts.next()?.parse().ok();
    let channel: u64 = parts.next()?.parse().ok()?;
    let message: u64 = parts.next()?.parse().ok()?;
    Some(Link {
+      guild,
       channel,
       message,
       written,
@@ -105,7 +107,10 @@ fn avatar_url(author: &Value) -> Option<String> {
    let id = author.get("id")?.unsigned()?;
    match text_of(author, "avatar") {
       Some(hash) if !hash.is_empty() => {
-         Some(format!("https://cdn.discordapp.com/avatars/{id}/{hash}.png?size=128"))
+         let extension = if hash.starts_with("a_") { "gif" } else { "png" };
+         Some(format!(
+            "https://cdn.discordapp.com/avatars/{id}/{hash}.{extension}?size=128"
+         ))
       },
       _ => Some(format!(
          "https://cdn.discordapp.com/embed/avatars/{}.png",
@@ -114,28 +119,59 @@ fn avatar_url(author: &Value) -> Option<String> {
    }
 }
 
+/// A media object as the embed renderer draws it: a URL plus the size it
+/// was measured at, which it needs before it will draw the picture at all.
+fn media_json(media: &Value) -> Option<String> {
+   let url = text_of(media, "proxy_url")
+      .filter(|url| !url.is_empty())
+      .or_else(|| text_of(media, "url"))?;
+   let mut fields = vec![format!("\"url\":{}", quoted(&url))];
+   for key in ["width", "height"] {
+      if let Some(size) = media.get(key).and_then(|size| size.unsigned())
+         && size > 0
+      {
+         fields.push(format!("\"{key}\":{size}"));
+      }
+   }
+   Some(format!("{{{}}}", fields.join(",")))
+}
+
 fn first_image(message: &Value) -> Option<String> {
    for attachment in message.get("attachments").map_or_else(Vec::new, |list| list.items()) {
-      if let Some(url) = text_of(&attachment, "proxy_url").or_else(|| text_of(&attachment, "url"))
-         && !url.is_empty()
-      {
-         return Some(url);
+      if let Some(media) = media_json(&attachment) {
+         return Some(media);
       }
    }
    for embed in message.get("embeds").map_or_else(Vec::new, |list| list.items()) {
       for key in ["image", "thumbnail"] {
-         if let Some(url) = embed.get(key).and_then(|media| text_of(&media, "url"))
-            && !url.is_empty()
-         {
-            return Some(url);
+         if let Some(media) = embed.get(key).and_then(|media| media_json(&media)) {
+            return Some(media);
          }
       }
    }
    None
 }
 
+/// The linked channel's name from the channel cache, for the embed footer.
+async fn channel_name(link: &Link) -> Option<String> {
+   let guild = link.guild?;
+   let key = format!("{:020}:{:020}", guild, link.channel);
+   let rows = sunbird::plugin::stores::sql(
+      "SELECT CAST(v AS TEXT) AS v FROM channels WHERE k = ?".to_owned(),
+      vec![key],
+   )
+   .await
+   .ok()?;
+   let text = match rows.rows.first()?.first()? {
+      sunbird::plugin::stores::Cell::Text(text) => text.clone(),
+      sunbird::plugin::stores::Cell::Blob(bytes) => String::from_utf8(bytes.clone()).ok()?,
+      _ => return None,
+   };
+   Value::parse(&text)?.get("name")?.text()
+}
+
 /// The embed for `target`, the message a pasted link points at.
-fn embed_for(target: &Value, link: &Link) -> String {
+fn embed_for(target: &Value, link: &Link, channel: Option<&str>) -> String {
    let author = target.get("author");
    let name = author
       .as_ref()
@@ -143,9 +179,15 @@ fn embed_for(target: &Value, link: &Link) -> String {
       .or_else(|| author.as_ref().and_then(|author| text_of(author, "username")))
       .unwrap_or_else(|| "Unknown".to_owned());
    let avatar = author.as_ref().and_then(avatar_url);
+   let color = target
+      .get("embeds")
+      .and_then(|embeds| embeds.items().into_iter().next())
+      .and_then(|embed| embed.get("color").and_then(|color| color.unsigned()))
+      .filter(|color| *color != 0)
+      .unwrap_or(0x5865F2);
    let mut fields = vec![
       "\"type\":\"rich\"".to_string(),
-      format!("\"title\":{}", quoted(&truncate(&name, 256))),
+      format!("\"color\":{color}"),
       format!("\"url\":{}", quoted(&link.written)),
    ];
    let content = text_of(target, "content").unwrap_or_default();
@@ -162,10 +204,15 @@ fn embed_for(target: &Value, link: &Link) -> String {
          quoted(avatar),
          quoted(&link.written)
       ));
-      fields.push(format!("\"thumbnail\":{{\"url\":{}}}", quoted(avatar)));
+   }
+   if let Some(channel) = channel {
+      fields.push(format!(
+         "\"footer\":{{\"text\":{}}}",
+         quoted(&format!("#{channel}"))
+      ));
    }
    if let Some(image) = first_image(target) {
-      fields.push(format!("\"image\":{{\"url\":{}}}", quoted(&image)));
+      fields.push(format!("\"image\":{image}"));
    }
    if let Some(timestamp) = text_of(target, "timestamp") {
       fields.push(format!("\"timestamp\":{}", quoted(&timestamp)));
@@ -229,17 +276,30 @@ impl Plugin for MessageLinkEmbeds {
          {
             continue;
          }
-         let path = format!("/channels/{}/messages/{}", link.channel, link.message);
+         // The single-message endpoint is bot-only (Discord error 20002), so
+         // the target is read from the channel list around its id instead.
+         let path = format!(
+            "/channels/{}/messages?limit=1&around={}",
+            link.channel, link.message
+         );
          let Ok(response) = sunbird::plugin::discord::get(path).await else {
             continue;
          };
          if !(200..300).contains(&response.status) {
             continue;
          }
-         let Some(target) = Value::parse(&response.body) else {
+         let Some(page) = Value::parse(&response.body) else {
             continue;
          };
-         embeds.push(embed_for(&target, &link));
+         let Some(target) = page
+            .items()
+            .into_iter()
+            .find(|item| item.get("id").and_then(|id| id.unsigned()) == Some(link.message))
+         else {
+            continue;
+         };
+         let channel_name = channel_name(&link).await;
+         embeds.push(embed_for(&target, &link, channel_name.as_deref()));
          added = true;
       }
       if !added {
