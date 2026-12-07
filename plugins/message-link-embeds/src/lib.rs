@@ -1,4 +1,7 @@
-use std::cell::RefCell;
+use std::{
+   cell::RefCell,
+   collections::BTreeMap,
+};
 
 use sunbird::plugin::{
    gateway::{
@@ -8,23 +11,32 @@ use sunbird::plugin::{
       subscribe,
    },
    json::Value,
-   log::{
-      Level,
-      write,
+   ui::{
+      Align,
+      CardItem,
+      CardLeaf,
+      Image as UiImage,
+      MessageCard,
+      Space,
+      Stack,
+      Text as UiText,
+      TextStyle,
+      add_message_card,
    },
-   rewrite::enqueue,
 };
 use sunbird_sdk::Event;
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
 enum Hook {
-   Message,
+   Card,
 }
 
-/// How many links in one message become quotes.
+/// How many links in one message become cards.
 const MAX_LINKS: usize = 3;
-/// How much of the linked message's text a quote carries.
+/// How much of the linked message's text a card carries.
 const BODY_MAX: usize = 500;
+/// The widest a preview picture draws, in pixels.
+const IMAGE_MAX_WIDTH: u32 = 480;
 
 /// A Discord message link found in `text`: its guild, channel, message
 /// and the text as written.
@@ -32,7 +44,6 @@ struct Link {
    guild:   Option<u64>,
    channel: u64,
    message: u64,
-   written: String,
 }
 
 fn links(text: &str) -> Vec<Link> {
@@ -67,27 +78,7 @@ fn parse_link(text: &str) -> Option<Link> {
       guild,
       channel,
       message,
-      written,
    })
-}
-
-/// `text` as a JSON string literal, quotes included.
-fn quoted(text: &str) -> String {
-   let mut out = String::with_capacity(text.len() + 2);
-   out.push('"');
-   for char in text.chars() {
-      match char {
-         '"' => out.push_str("\\\""),
-         '\\' => out.push_str("\\\\"),
-         '\n' => out.push_str("\\n"),
-         '\r' => out.push_str("\\r"),
-         '\t' => out.push_str("\\t"),
-         char if char.is_control() => out.push_str(&format!("\\u{:04x}", char as u32)),
-         char => out.push(char),
-      }
-   }
-   out.push('"');
-   out
 }
 
 fn truncate(text: &str, limit: usize) -> String {
@@ -103,31 +94,48 @@ fn text_of(value: &Value, key: &str) -> Option<String> {
    value.get(key).and_then(|field| field.text())
 }
 
-/// The first picture `message` carries, as a bare URL the client draws.
-fn first_image(message: &Value) -> Option<String> {
-   for attachment in message.get("attachments").map_or_else(Vec::new, |list| list.items()) {
-      if let Some(url) = text_of(&attachment, "proxy_url")
+fn avatar_url(author: &Value) -> Option<String> {
+   let id = author.get("id")?.unsigned()?;
+   match text_of(author, "avatar") {
+      Some(hash) if !hash.is_empty() => {
+         let extension = if hash.starts_with("a_") { "gif" } else { "png" };
+         Some(format!(
+            "https://cdn.discordapp.com/avatars/{id}/{hash}.{extension}?size=128"
+         ))
+      },
+      _ => Some(format!(
+         "https://cdn.discordapp.com/embed/avatars/{}.png",
+         (id >> 22) % 6
+      )),
+   }
+}
+
+/// The first picture `message` carries: its URL and measured size.
+fn first_image(message: &Value) -> Option<(String, u32, u32)> {
+   fn sized(media: &Value) -> Option<(String, u32, u32)> {
+      let url = text_of(media, "proxy_url")
          .filter(|url| !url.is_empty())
-         .or_else(|| text_of(&attachment, "url"))
-      {
-         return Some(url);
+         .or_else(|| text_of(media, "url"))?;
+      let width = u32::try_from(media.get("width")?.unsigned()?).ok()?;
+      let height = u32::try_from(media.get("height")?.unsigned()?).ok()?;
+      (width > 0 && height > 0).then_some((url, width, height))
+   }
+   for attachment in message.get("attachments").map_or_else(Vec::new, |list| list.items()) {
+      if let Some(found) = sized(&attachment) {
+         return Some(found);
       }
    }
    for embed in message.get("embeds").map_or_else(Vec::new, |list| list.items()) {
       for key in ["image", "thumbnail"] {
-         if let Some(url) = embed
-            .get(key)
-            .and_then(|media| text_of(&media, "url"))
-            .filter(|url| !url.is_empty())
-         {
-            return Some(url);
+         if let Some(found) = embed.get(key).and_then(|media| sized(&media)) {
+            return Some(found);
          }
       }
    }
    None
 }
 
-/// The linked channel's name from the channel cache, for the quote header.
+/// The linked channel's name from the channel cache, for the card header.
 async fn channel_name(link: &Link) -> Option<String> {
    let guild = link.guild?;
    let key = format!("{:020}:{:020}", guild, link.channel);
@@ -145,9 +153,17 @@ async fn channel_name(link: &Link) -> Option<String> {
    Value::parse(&text)?.get("name")?.text()
 }
 
-/// The quote replacing `link`: who said it and where, their text as a
-/// blockquote, then their picture as a bare link the client draws.
-fn quote_for(target: &Value, channel: Option<&str>) -> Option<String> {
+fn stack(gap: Space, align: Align) -> Stack {
+   Stack {
+      gap,
+      align,
+      wrap: false,
+   }
+}
+
+/// The card for `target`: author and channel up top, their text, then
+/// their picture, as a flat pre-order item list.
+fn card_for(target: &Value, channel: Option<&str>) -> Option<Vec<CardItem>> {
    let author = target.get("author");
    let name = author
       .as_ref()
@@ -159,30 +175,86 @@ fn quote_for(target: &Value, channel: Option<&str>) -> Option<String> {
    if body.trim().is_empty() && image.is_none() {
       return None;
    }
-   let header = match channel {
-      Some(channel) => format!("> **{name}** in #{channel}"),
-      None => format!("> **{name}**"),
-   };
-   let mut lines = vec![header];
+   let mut items = vec![CardItem {
+      depth: 0,
+      node: CardLeaf::Column(stack(Space::Sm, Align::Start)),
+   }];
+   items.push(CardItem {
+      depth: 1,
+      node: CardLeaf::Row(stack(Space::Sm, Align::Center)),
+   });
+   if let Some(avatar) = author.as_ref().and_then(avatar_url) {
+      items.push(CardItem {
+         depth: 2,
+         node: CardLeaf::Image(UiImage {
+            url: avatar,
+            width: 40,
+            height: 40,
+         }),
+      });
+   }
+   items.push(CardItem {
+      depth: 2,
+      node: CardLeaf::Column(stack(Space::Xs, Align::Start)),
+   });
+   items.push(CardItem {
+      depth: 3,
+      node: CardLeaf::Text(UiText {
+         value: name,
+         style: TextStyle::Heading,
+         color: None,
+      }),
+   });
+   if let Some(channel) = channel {
+      items.push(CardItem {
+         depth: 3,
+         node: CardLeaf::Text(UiText {
+            value: format!("#{channel}"),
+            style: TextStyle::Muted,
+            color: None,
+         }),
+      });
+   }
    for line in truncate(body.trim(), BODY_MAX).lines() {
-      lines.push(format!("> {line}"));
+      items.push(CardItem {
+         depth: 1,
+         node: CardLeaf::Text(UiText {
+            value: line.to_owned(),
+            style: TextStyle::Body,
+            color: None,
+         }),
+      });
    }
-   if let Some(image) = image {
-      lines.push(image);
+   if let Some((url, width, height)) = image {
+      let (width, height) = if width > IMAGE_MAX_WIDTH {
+         (
+            IMAGE_MAX_WIDTH,
+            (u64::from(height) * u64::from(IMAGE_MAX_WIDTH) / u64::from(width)) as u32,
+         )
+      } else {
+         (width, height)
+      };
+      items.push(CardItem {
+         depth: 1,
+         node: CardLeaf::Image(UiImage { url, width, height }),
+      });
    }
-   Some(lines.join("\n"))
+   Some(items)
 }
 
 thread_local! {
    static SUBSCRIPTIONS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
+   static CARD: RefCell<Option<MessageCard>> = const { RefCell::new(None) };
+   /// Cards by the id of the message carrying the link.
+   static CARDS: RefCell<BTreeMap<u64, Vec<CardItem>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 struct MessageLinkEmbeds;
 
-/// Pasted Discord message links become quote blocks previewing the linked
-/// message, drawn with the message body's own styling. The fetch goes
-/// through the channel list around the message id because the
-/// single-message endpoint is bot-only.
+/// Pasted Discord message links gain a custom card previewing the linked
+/// message, drawn under the posting message. Targets are fetched through
+/// the channel list around the message id because the single-message
+/// endpoint is bot-only.
 #[sunbird_sdk::plugin(
    tags: Hook,
    grants: [gateway, rewrite, discord_read],
@@ -199,29 +271,37 @@ impl Plugin for MessageLinkEmbeds {
          author: None,
       };
       let subscriptions = vec![
-         subscribe(Hook::Message.into(), Event::MessageCreate.name(), all)
+         subscribe(Hook::Card.into(), Event::MessageCreate.name(), all)
             .map_err(|err| format!("{err:?}"))?,
-         subscribe(Hook::Message.into(), Event::MessageUpdate.name(), all)
+         subscribe(Hook::Card.into(), Event::MessageUpdate.name(), all)
             .map_err(|err| format!("{err:?}"))?,
       ];
       SUBSCRIPTIONS.set(subscriptions);
+      match add_message_card(Hook::Card.into()) {
+         Ok(card) => CARD.set(Some(card)),
+         Err(err) => {
+            return Err(format!("message cards unavailable: {err:?}"));
+         },
+      }
       Ok(())
+   }
+
+   fn render_card(_tag: Hook, id: u64) -> Option<Vec<CardItem>> {
+      CARDS.with_borrow(|cards| cards.get(&id).cloned())
    }
 
    async fn gateway_event(_tag: Hook, payload: &Payload) {
       let json = payload.json();
-      let (Some(content), Some(id), Some(channel)) = (
+      let (Some(content), Some(id)) = (
          text_of(&json, "content"),
          json.get("id").and_then(|id| id.unsigned()),
-         json.get("channel_id").and_then(|id| id.unsigned()),
       ) else {
          return;
       };
       if !content.contains("channels/") {
          return;
       }
-      let mut quoted_content = content.clone();
-      let mut changed = false;
+      let mut cards: Vec<Vec<CardItem>> = Vec::new();
       for link in links(&content) {
          if link.message == id {
             continue;
@@ -247,27 +327,40 @@ impl Plugin for MessageLinkEmbeds {
             continue;
          };
          let channel_name = channel_name(&link).await;
-         let Some(quote) = quote_for(&target, channel_name.as_deref()) else {
-            continue;
-         };
-         if let Some(at) = quoted_content.find(&link.written) {
-            quoted_content.replace_range(at..at + link.written.len(), &quote);
-            changed = true;
+         if let Some(card) = card_for(&target, channel_name.as_deref()) {
+            cards.push(card);
          }
       }
-      if !changed {
+      if cards.is_empty() {
          return;
       }
-      let guild = json
-         .get("guild_id")
-         .and_then(|guild| guild.unsigned())
-         .map_or_else(String::new, |guild| format!("\"guild_id\":{guild},"));
-      let update = format!(
-         "{{{guild}\"id\":{id},\"channel_id\":{channel},\"content\":{}}}",
-         quoted(&quoted_content)
-      );
-      if let Err(err) = enqueue(Event::MessageUpdate.name(), &update) {
-         write(Level::Warn, &format!("message-link-embeds: {err:?}"));
+      // Sibling cards stack under one root column, divided between them.
+      let mut items = vec![CardItem {
+         depth: 0,
+         node: CardLeaf::Column(stack(Space::Sm, Align::Start)),
+      }];
+      for (index, card) in cards.into_iter().enumerate() {
+         if index > 0 {
+            items.push(CardItem {
+               depth: 1,
+               node: CardLeaf::Divider,
+            });
+         }
+         items.extend(card.into_iter().map(|mut item| {
+            item.depth += 1;
+            item
+         }));
       }
+      CARDS.with_borrow_mut(|cards| {
+         if cards.len() >= 1024 {
+            cards.clear();
+         }
+         cards.insert(id, items);
+      });
+      CARD.with_borrow(|card| {
+         if let Some(card) = card.as_ref() {
+            card.invalidate(Some(id));
+         }
+      });
    }
 }
