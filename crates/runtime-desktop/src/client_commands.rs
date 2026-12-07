@@ -2,9 +2,9 @@
 //! `{"type": name, ...args}` JSON request in, a JSON reply out, through the
 //! client's own command runner.
 //!
-//! Only commands that finish on their first poll run: the rest await
-//! Discord's async runtime, which is not ours to drive, so they come back as
-//! [`Error::Pending`] instead.
+//! Commands are polled until their reply lands on Discord's own runtime
+//! or a short deadline passes, after which they come back as
+//! [`Error::Pending`].
 
 use std::{
    ffi::c_void,
@@ -307,16 +307,24 @@ fn run_on(arc: usize, request: &str) -> Result<String, Error> {
    let client = AtomicUsize::new(arc);
    let mut cx = Context::from_waker(Waker::noop());
    // SAFETY: the runner copies the request out of the borrowed bytes and
-   // takes `client` by reference. Its future is polled once and dropped and
-   // freed below before returning, so nothing keeps the waker or either
-   // reference.
+   // takes `client` by reference. Its future is polled until ready (its
+   // answers land on Discord's own runtime, which runs whether or not we
+   // poll) and dropped and freed below before returning, so nothing keeps
+   // the waker or either reference.
    let polled = unsafe {
       let future = runner(&raw const client, request.as_ptr(), request.len());
       if future.ptr.is_null() || future.vtable.is_null() {
          return Err(Error::Unavailable);
       }
       let vtable = &*future.vtable;
-      let polled = (vtable.poll)(future.ptr, &raw mut cx);
+      let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+      let polled = loop {
+         let polled = (vtable.poll)(future.ptr, &raw mut cx);
+         if polled.cap != PENDING || std::time::Instant::now() >= deadline {
+            break polled;
+         }
+         std::thread::sleep(std::time::Duration::from_millis(2));
+      };
       if let Some(drop) = vtable.drop {
          drop(future.ptr);
       }
