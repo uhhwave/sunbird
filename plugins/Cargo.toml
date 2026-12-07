@@ -76,7 +76,7 @@ members  = [
   "questify",
   "voice-message",
   "voice-indicator",
-  "card-playground",
+  "sunbird-custom-playground",
 ]
 resolver = "3"
 

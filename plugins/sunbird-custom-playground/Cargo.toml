@@ -1,5 +1,5 @@
 [package]
-name = "card-playground"
+name = "sunbird-custom-playground"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true

@@ -1,14 +1,21 @@
-//! A live playground for customizing messages: any message containing
-//! the word `cardplayground` gets a content tint and badge, a card above
-//! it, and sample cards under it, all rebuilt from this plugin's settings
-//! whenever they change. Send yourself a test message with the trigger
-//! word, stir the settings, and watch every surface restyle.
+//! Sunbird Custom Playground: a live demo of every customizable surface.
+//! Its settings page holds the card and decoration knobs, the composer
+//! Playground button opens a page showing every UI element, and any
+//! message containing the word `cardplayground` gets a content tint and
+//! badge, a card above it, and sample cards under it.
 
 use std::{
-   cell::RefCell,
-   collections::BTreeMap,
+   cell::{
+      Cell,
+      RefCell,
+   },
+   collections::{
+      BTreeMap,
+      HashMap,
+   },
 };
 
+use exports::sunbird::plugin::ui_handler::Event as UiEvent;
 use sunbird::plugin::{
    gateway::{
       Filter,
@@ -17,28 +24,45 @@ use sunbird::plugin::{
       subscribe,
    },
    json::Value,
+   types::{
+      Icon,
+      Place,
+   },
    ui::{
       Align,
+      Button,
+      ButtonStyle,
       CardContainer,
       CardItem,
       CardLeaf,
       CardStyle,
+      Component,
       Decorator,
       Image as UiImage,
+      Input,
+      InputStyle,
       MessageCard,
+      Mounted,
+      Node,
       Piece,
       Rendered,
+      Scroll,
       Space,
       Stack,
+      Text,
       Text as UiText,
       TextStyle,
+      Toggle,
       add_message_card,
       decorate,
+      mount,
+      open_page,
    },
 };
 use sunbird_sdk::{
    Decoration,
    Event,
+   Slot,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
@@ -46,6 +70,7 @@ enum Hook {
    Card,
    Above,
    Tint,
+   OpenPage,
 }
 
 /// The word that turns one of your own messages into a sample.
@@ -250,6 +275,15 @@ fn card_style(options: &Options, scale: f64) -> CardStyle {
       gradient_to: to,
       gradient_angle: options.gradient_angle as f32,
    }
+}
+
+fn truncate(text: &str, limit: usize) -> String {
+   if text.chars().count() <= limit {
+      return text.to_owned();
+   }
+   let mut cut = text.chars().take(limit).collect::<String>();
+   cut.push('…');
+   cut
 }
 
 /// `width` by `height` fitted inside a `cap` square, aspect kept.
@@ -552,20 +586,369 @@ fn invalidate(id: u64) {
    });
 }
 
-struct CardPlayground;
+/// The open element page: its mount, root tag, log line, and what each
+/// interactive element's tag is called.
+struct PageState {
+   _mounted: Mounted,
+   base:     u32,
+   log:      Node,
+   labels:   HashMap<u32, String>,
+}
+
+thread_local! {
+   static PAGE: RefCell<Option<PageState>> = const { RefCell::new(None) };
+   static OPEN_BUTTON: RefCell<Option<(Node, Mounted)>> = const { RefCell::new(None) };
+}
+
+/// Tags are never reused during a plugin session, including across page
+/// opens, so a queued event cannot land on a reopened page's elements.
+fn tags(count: u32) -> Option<u32> {
+   thread_local! { static NEXT: Cell<u32> = const { Cell::new(16) }; }
+   NEXT.with(|next| {
+      let base = next.get();
+      next.set(base.checked_add(count)?);
+      Some(base)
+   })
+}
+
+fn node(tag: u32, component: &Component) -> Option<Node> {
+   Node::create(tag, component).ok()
+}
+
+const fn lay(gap: Space, align: Align) -> Stack {
+   Stack {
+      gap,
+      align,
+      wrap: false,
+   }
+}
+
+fn label(value: &str, style: TextStyle, color: Option<u32>) -> Option<Node> {
+   node(
+      0,
+      &Component::Text(Text {
+         value: value.to_owned(),
+         style,
+         color,
+      }),
+   )
+}
+
+fn demo_button(
+   tag: u32,
+   text: &str,
+   icon: Option<&str>,
+   style: ButtonStyle,
+   active: bool,
+   disabled: bool,
+) -> Option<Node> {
+   node(
+      tag,
+      &Component::Button(Button {
+         label: text.to_owned(),
+         icon: icon.map(|icon| Icon::Mana(icon.to_owned())),
+         style,
+         active,
+         disabled,
+      }),
+   )
+}
+
+/// Opens the element playground page: every component the wasm UI can
+/// draw, with a log line narrating whatever you touch.
+fn open_playground() {
+   let Some(base) = tags(96) else {
+      return;
+   };
+   let mut labels: HashMap<u32, String> = HashMap::new();
+   let mut named = |offset: u32, name: &str| {
+      labels.insert(base + offset, name.to_owned());
+      base + offset
+   };
+   let Some(body) = node(0, &Component::Column(lay(Space::Md, Align::Stretch))) else {
+      return;
+   };
+   let section = |body: &Node, title: &str| -> Option<()> {
+      body.insert(&label(title, TextStyle::Heading, None)?, None);
+      body.insert(&node(0, &Component::Divider)?, None);
+      Some(())
+   };
+   // Text in every style, plain and colored.
+   let _ = section(&body, "Text");
+   for (value, style, color) in [
+      ("Body text", TextStyle::Body, None),
+      ("Muted text", TextStyle::Muted, None),
+      ("Heading text", TextStyle::Heading, None),
+      ("Label text", TextStyle::Label, None),
+      ("Code text", TextStyle::Code, None),
+      ("Colored body", TextStyle::Body, Some(0x00FF_9D94)),
+      ("Colored heading", TextStyle::Heading, Some(0x007D_D3FC)),
+   ] {
+      if let Some(text) = label(value, style, color) {
+         body.insert(&text, None);
+      }
+   }
+   // Buttons in every style, plus active, disabled, and icon forms.
+   let _ = section(&body, "Buttons");
+   let buttons = node(
+      0,
+      &Component::Row(Stack {
+         gap: Space::Sm,
+         align: Align::Center,
+         wrap: true,
+      }),
+   );
+   if let Some(row) = &buttons {
+      for (offset, text, icon, style, active, disabled) in [
+         (1, "Primary", None, ButtonStyle::Primary, false, false),
+         (2, "Secondary", None, ButtonStyle::Secondary, false, false),
+         (3, "Ghost", None, ButtonStyle::Ghost, false, false),
+         (4, "Pill", None, ButtonStyle::Pill, false, false),
+         (5, "Danger", None, ButtonStyle::Danger, false, false),
+         (6, "Active", None, ButtonStyle::Primary, true, false),
+         (7, "Disabled", None, ButtonStyle::Primary, false, true),
+         (8, "With icon", Some("CheckmarkLarge"), ButtonStyle::Primary, false, false),
+         (9, "", Some("PuzzlePiecePlus"), ButtonStyle::Icon, false, false),
+      ] {
+         let tag = named(offset, text);
+         if let Some(button) = demo_button(tag, text, icon, style, active, disabled) {
+            row.insert(&button, None);
+         }
+      }
+      body.insert(row, None);
+   }
+   // Inputs: plain, search, and multiline.
+   let _ = section(&body, "Inputs");
+   for (offset, name, initial, placeholder, style, multiline) in [
+      (20, "plain input", "hello", "Plain input", InputStyle::Plain, false),
+      (21, "search input", "", "Search the playground", InputStyle::Search, false),
+      (22, "multiline input", "line one\nline two", "Multiline input", InputStyle::Plain, true),
+   ] {
+      let tag = named(offset, name);
+      if let Some(input) = node(
+         tag,
+         &Component::Input(Input {
+            initial: initial.to_owned(),
+            placeholder: placeholder.to_owned(),
+            style,
+            multiline,
+         }),
+      ) {
+         body.insert(&input, None);
+      }
+   }
+   // Toggles on and off.
+   let _ = section(&body, "Toggles");
+   let toggles = node(0, &Component::Row(lay(Space::Md, Align::Center)));
+   if let Some(row) = &toggles {
+      for (offset, name, on) in [(30, "toggle on", true), (31, "toggle off", false)] {
+         let tag = named(offset, name);
+         if let Some(toggle) = node(
+            tag,
+            &Component::Toggle(Toggle {
+               label: name.to_owned(),
+               on,
+            }),
+         ) {
+            row.insert(&toggle, None);
+         }
+      }
+      body.insert(row, None);
+   }
+   // Pictures and icons.
+   let _ = section(&body, "Images and icons");
+   let media = node(0, &Component::Row(lay(Space::Md, Align::Center)));
+   if let Some(row) = &media {
+      for (url, width, height) in [
+         ("https://picsum.photos/240/160", 120, 80),
+         ("https://cdn.discordapp.com/embed/avatars/0.png", 40, 40),
+      ] {
+         if let Some(image) = node(
+            0,
+            &Component::Image(sunbird::plugin::ui::Image {
+               url: url.to_owned(),
+               width,
+               height,
+            }),
+         ) {
+            row.insert(&image, None);
+         }
+      }
+      for icon in ["PuzzlePiecePlus", "CheckmarkLarge", "AngleBrackets"] {
+         if let Some(glyph) = node(0, &Component::Icon(Icon::Mana(icon.to_owned()))) {
+            row.insert(&glyph, None);
+         }
+      }
+      if let Some(glyph) = node(
+         0,
+         &Component::Icon(Icon::Svg(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='40' fill='#FF9D94'/></svg>"
+               .to_owned(),
+         )),
+      ) {
+         row.insert(&glyph, None);
+      }
+      body.insert(row, None);
+   }
+   // Layout: alignment, gaps, and wrapping.
+   let _ = section(&body, "Layout");
+   for (name, align) in [
+      ("start", Align::Start),
+      ("center", Align::Center),
+      ("end", Align::End),
+   ] {
+      let row = node(0, &Component::Row(lay(Space::Sm, align)));
+      if let Some(row) = &row {
+         if let Some(text) = label(&format!("align {name}:"), TextStyle::Muted, None) {
+            row.insert(&text, None);
+         }
+         if let Some(text) = label("one", TextStyle::Body, None) {
+            row.insert(&text, None);
+         }
+         if let Some(text) = label("two", TextStyle::Body, None) {
+            row.insert(&text, None);
+         }
+         body.insert(row, None);
+      }
+   }
+   for (name, gap) in [
+      ("none", Space::None),
+      ("xs", Space::Xs),
+      ("sm", Space::Sm),
+      ("md", Space::Md),
+      ("lg", Space::Lg),
+      ("xl", Space::Xl),
+   ] {
+      let row = node(0, &Component::Row(lay(gap, Align::Center)));
+      if let Some(row) = &row {
+         if let Some(text) = label(&format!("gap {name}:"), TextStyle::Muted, None) {
+            row.insert(&text, None);
+         }
+         for chip in ["a", "b", "c"] {
+            if let Some(text) = label(chip, TextStyle::Body, None) {
+               row.insert(&text, None);
+            }
+         }
+         body.insert(row, None);
+      }
+   }
+   let wrap_row = node(
+      0,
+      &Component::Row(Stack {
+         gap: Space::Xs,
+         align: Align::Center,
+         wrap: true,
+      }),
+   );
+   if let Some(row) = &wrap_row {
+      if let Some(text) = label("wrapping row:", TextStyle::Muted, None) {
+         row.insert(&text, None);
+      }
+      for chip in 0..10 {
+         if let Some(text) = label(&format!("chip{chip}"), TextStyle::Label, None) {
+            row.insert(&text, None);
+         }
+      }
+      body.insert(row, None);
+   }
+   // Scrolling, one column and two.
+   let _ = section(&body, "Scroll");
+   let scroll = node(
+      0,
+      &Component::Scroll(Scroll {
+         max_height: Some(120),
+         columns: 1,
+      }),
+   );
+   if let Some(scroll) = &scroll {
+      let list = node(0, &Component::Column(lay(Space::Xs, Align::Start)));
+      if let Some(list) = &list {
+         for index in 0..10 {
+            if let Some(text) = label(&format!("scroll row {index}"), TextStyle::Body, None) {
+               list.insert(&text, None);
+            }
+         }
+         scroll.insert(list, None);
+      }
+      body.insert(scroll, None);
+   }
+   let grid = node(
+      0,
+      &Component::Scroll(Scroll {
+         max_height: Some(120),
+         columns: 2,
+      }),
+   );
+   if let Some(grid) = &grid {
+      let list = node(0, &Component::Column(lay(Space::Xs, Align::Start)));
+      if let Some(list) = &list {
+         for index in 0..6 {
+            if let Some(text) = label(&format!("grid cell {index}"), TextStyle::Body, None) {
+               list.insert(&text, None);
+            }
+         }
+         grid.insert(list, None);
+      }
+      body.insert(grid, None);
+   }
+   let Some(log) = label("Nothing yet. Tap an element.", TextStyle::Body, None) else {
+      return;
+   };
+   let Some(root) = node(base, &Component::Column(lay(Space::Md, Align::Stretch))) else {
+      return;
+   };
+   if let Some(title) = label("Sunbird Custom Playground", TextStyle::Heading, None) {
+      root.insert(&title, None);
+   }
+   if let Some(intro) = label(
+      "Every element the wasm UI can draw, live. The log narrates whatever you touch.",
+      TextStyle::Muted,
+      None,
+   ) {
+      root.insert(&intro, None);
+   }
+   if let Some(scroller) = node(
+      0,
+      &Component::Scroll(Scroll {
+         max_height: None,
+         columns: 1,
+      }),
+   ) {
+      scroller.insert(&body, None);
+      root.insert(&scroller, None);
+   } else {
+      root.insert(&body, None);
+   }
+   if let Some(divider) = node(0, &Component::Divider) {
+      root.insert(&divider, None);
+   }
+   root.insert(&log, None);
+   let Ok(mounted) = open_page("Sunbird Custom Playground", &root) else {
+      return;
+   };
+   PAGE.with_borrow_mut(|page| {
+      *page = Some(PageState {
+         _mounted: mounted,
+         base,
+         log,
+         labels,
+      });
+   });
+}
+
+struct SunbirdCustomPlayground;
 
 /// Send a message containing `cardplayground` (to yourself, anywhere) and
 /// the sample cards draw under it. Every setting rebuilds them live.
 #[sunbird_sdk::plugin(
    platform: "desktop",
-   tags: Hook,
    settings: Options,
    grants: [gateway],
-   description: "Live playground for customizing messages: send yourself a message containing cardplayground",
+   description: "Sunbird Custom Playground: every customizable element, live. Composer button opens the element page; a message containing cardplayground demos cards, tints, and badges",
    version: "0.1.0",
    author: "uhhwave"
 )]
-impl Plugin for CardPlayground {
+impl Plugin for SunbirdCustomPlayground {
    async fn init() -> Result<(), String> {
       let all = Filter {
          channel: None,
@@ -597,18 +980,32 @@ impl Plugin for CardPlayground {
             return Err(format!("message decoration unavailable: {err:?}"));
          },
       }
+      if let Ok(button) = Node::create(
+         Hook::OpenPage.into(),
+         &Component::Button(Button {
+            label: "Playground".to_owned(),
+            icon: Some(Icon::Mana("PuzzlePiecePlus".to_owned())),
+            style: ButtonStyle::Icon,
+            active: false,
+            disabled: false,
+         }),
+      ) && let Ok(mounted) = mount(Slot::ComposerActions.name(), &button)
+      {
+         OPEN_BUTTON.set(Some((button, mounted)));
+      }
       backfill().await;
       Ok(())
    }
 
-   fn render_card(tag: Hook, id: u64) -> Option<Vec<CardItem>> {
-      match tag {
-         Hook::Above => ABOVES.with_borrow(|samples| samples.get(&id).cloned()),
-         _ => SAMPLES.with_borrow(|samples| samples.get(&id).cloned()),
+   fn render_card(tag: u32, id: u64) -> Option<Vec<CardItem>> {
+      if tag == u32::from(Hook::Above) {
+         ABOVES.with_borrow(|samples| samples.get(&id).cloned())
+      } else {
+         SAMPLES.with_borrow(|samples| samples.get(&id).cloned())
       }
    }
 
-   fn render(_tag: Hook, id: u64) -> Option<Rendered> {
+   fn render(_tag: u32, id: u64) -> Option<Rendered> {
       if !SAMPLES.with_borrow(|samples| samples.contains_key(&id)) {
          return None;
       }
@@ -630,6 +1027,42 @@ impl Plugin for CardPlayground {
       }
    }
 
+   async fn ui_event(tag: u32, event: UiEvent, _place: Place) {
+      if tag == u32::from(Hook::OpenPage) {
+         if matches!(event, UiEvent::Press) {
+            open_playground();
+         }
+         return;
+      }
+      let mut dismissed = false;
+      PAGE.with_borrow_mut(|page| {
+         let Some(page) = page.as_mut() else {
+            return;
+         };
+         if matches!(event, UiEvent::Dismissed) && tag == page.base {
+            dismissed = true;
+            return;
+         }
+         let name = page.labels.get(&tag).cloned().unwrap_or_default();
+         let shown = truncate(&name, 60);
+         let message = match &event {
+            UiEvent::Press => format!("Pressed: {shown}"),
+            UiEvent::Input(text) => format!("Input {shown}: {}", truncate(text, 60)),
+            UiEvent::Submit(text) => format!("Submitted {shown}: {}", truncate(text, 60)),
+            UiEvent::Toggled(on) => format!("Toggled {shown}: {}", if *on { "on" } else { "off" }),
+            UiEvent::Dismissed | UiEvent::Opened(_) => return,
+         };
+         let _ = page.log.update(&Component::Text(Text {
+            value: message,
+            style: TextStyle::Body,
+            color: None,
+         }));
+      });
+      if dismissed {
+         PAGE.with_borrow_mut(|page| *page = None);
+      }
+   }
+
    async fn setting_changed(_key: OptionsKey, _options: Options) {
       let ids: Vec<u64> = SAMPLES.with_borrow(|samples| samples.keys().copied().collect());
       for id in ids {
@@ -637,7 +1070,7 @@ impl Plugin for CardPlayground {
       }
    }
 
-   async fn gateway_event(_tag: Hook, payload: &Payload) {
+   async fn gateway_event(_tag: u32, payload: &Payload) {
       let json = payload.json();
       let (Some(content), Some(id)) = (
          json.get("content").and_then(|content| content.text()),
