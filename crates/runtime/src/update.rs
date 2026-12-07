@@ -1217,7 +1217,7 @@ mod tests {
       assert_eq!(Channel::Stable.assets(), ASSETS);
       assert_eq!(
          Channel::Prerelease.assets(),
-         "https://assets.sunbird.tools/prerelease/"
+         format!("{ASSETS}prerelease/")
       );
    }
 
