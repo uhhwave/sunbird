@@ -15,20 +15,32 @@ use std::{
    },
 };
 
-use exports::sunbird::plugin::ui_handler::Event as UiEvent;
+use exports::sunbird::plugin::{
+   commands_handler::Outcome,
+   ui_handler::Event as UiEvent,
+};
 use sunbird::plugin::{
+   commands::{
+      Command,
+      register_with_options,
+   },
+   entities::Message,
    gateway::{
       Filter,
       Payload,
       Subscription,
       subscribe,
    },
-   json::Value,
+   json::{
+      Kind,
+      Value,
+   },
    types::{
       Icon,
       Place,
    },
    ui::{
+      Action,
       Align,
       Button,
       ButtonStyle,
@@ -36,27 +48,48 @@ use sunbird::plugin::{
       CardItem,
       CardLeaf,
       CardStyle,
+      Choice,
+      Completion,
       Component,
+      Completions,
       Decorator,
       Image as UiImage,
       Input,
       InputStyle,
+      MessageAction,
       MessageCard,
       Mounted,
       Node,
+      Panel,
+      PanelButton,
+      PanelProgress,
+      PictureShape,
       Piece,
       Rendered,
       Scroll,
+      Shortcut,
       Space,
       Stack,
       Text,
       Text as UiText,
       TextStyle,
       Toggle,
+      UserPanel,
+      add_completions,
+      add_message_action,
       add_message_card,
+      add_shortcut,
+      add_user_panel,
+      copy,
       decorate,
+      insert_composer,
       mount,
+      notify,
+      notify_picture,
       open_page,
+      open_url,
+      pick_file,
+      toast,
    },
 };
 use sunbird_sdk::{
@@ -71,6 +104,8 @@ enum Hook {
    Above,
    Tint,
    OpenPage,
+   PlaygroundCmd,
+   Act,
 }
 
 /// The word that turns one of your own messages into a sample.
@@ -85,6 +120,27 @@ struct Options {
       default = 1.0
    )]
    scale: f64,
+   #[setting(
+      key = "showBelow",
+      title = "Sample cards below",
+      description = "Draw the sample cards under trigger messages",
+      default = true
+   )]
+   show_below: bool,
+   #[setting(
+      key = "showAbove",
+      title = "Sample card above",
+      description = "Draw the banner sample above trigger messages",
+      default = true
+   )]
+   show_above: bool,
+   #[setting(
+      key = "showDecoration",
+      title = "Content tint and badge",
+      description = "Tint and badge trigger messages' own content",
+      default = true
+   )]
+   show_decoration: bool,
    #[setting(
       key = "width",
       title = "Card width",
@@ -506,6 +562,9 @@ thread_local! {
    /// Sample cards by the id of the message carrying the trigger word.
    static SAMPLES: RefCell<BTreeMap<u64, Vec<CardItem>>> = const { RefCell::new(BTreeMap::new()) };
    static ABOVES: RefCell<BTreeMap<u64, Vec<CardItem>>> = const { RefCell::new(BTreeMap::new()) };
+   /// Every trigger message id, whichever surfaces are switched on.
+   static TRIGGERED: RefCell<std::collections::BTreeSet<u64>> =
+      const { RefCell::new(std::collections::BTreeSet::new()) };
 }
 
 fn redraw(id: u64) {
@@ -525,15 +584,30 @@ fn redraw(id: u64) {
 fn store_sample(id: u64) {
    let options = Options::load();
    let scale = scale();
-   SAMPLES.with_borrow_mut(|samples| {
-      if samples.len() >= 64 {
-         samples.clear();
-      }
-      samples.insert(id, sample_cards());
+   TRIGGERED.with_borrow_mut(|triggered| {
+      triggered.insert(id);
    });
-   ABOVES.with_borrow_mut(|samples| {
-      samples.insert(id, above_sample(&options, scale));
-   });
+   if options.show_below {
+      SAMPLES.with_borrow_mut(|samples| {
+         if samples.len() >= 64 {
+            samples.clear();
+         }
+         samples.insert(id, sample_cards());
+      });
+   } else {
+      SAMPLES.with_borrow_mut(|samples| {
+         samples.remove(&id);
+      });
+   }
+   if options.show_above {
+      ABOVES.with_borrow_mut(|samples| {
+         samples.insert(id, above_sample(&options, scale));
+      });
+   } else {
+      ABOVES.with_borrow_mut(|samples| {
+         samples.remove(&id);
+      });
+   }
    redraw(id);
 }
 
@@ -589,15 +663,23 @@ fn invalidate(id: u64) {
 /// The open element page: its mount, root tag, log line, and what each
 /// interactive element's tag is called.
 struct PageState {
-   _mounted: Mounted,
-   base:     u32,
-   log:      Node,
-   labels:   HashMap<u32, String>,
+   _mounted:    Mounted,
+   base:        u32,
+   log:         Node,
+   labels:      HashMap<u32, String>,
+   plain_input: Option<Node>,
+   code:        Option<Node>,
+   code_on:     bool,
 }
 
 thread_local! {
    static PAGE: RefCell<Option<PageState>> = const { RefCell::new(None) };
    static OPEN_BUTTON: RefCell<Option<(Node, Mounted)>> = const { RefCell::new(None) };
+   static COMMAND: RefCell<Option<Command>> = const { RefCell::new(None) };
+   static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
+   static COMPLETIONS: RefCell<Option<Completions>> = const { RefCell::new(None) };
+   static PANEL: RefCell<Option<UserPanel>> = const { RefCell::new(None) };
+   static SHORTCUT: RefCell<Option<Mounted>> = const { RefCell::new(None) };
 }
 
 /// Tags are never reused during a plugin session, including across page
@@ -673,6 +755,8 @@ fn open_playground() {
       body.insert(&node(0, &Component::Divider)?, None);
       Some(())
    };
+   let mut plain_input: Option<Node> = None;
+   let mut code_node: Option<Node> = None;
    // Text in every style, plain and colored.
    let _ = section(&body, "Text");
    for (value, style, color) in [
@@ -686,6 +770,9 @@ fn open_playground() {
    ] {
       if let Some(text) = label(value, style, color) {
          body.insert(&text, None);
+         if matches!(style, TextStyle::Code) {
+            code_node = Some(text);
+         }
       }
    }
    // Buttons in every style, plus active, disabled, and icon forms.
@@ -735,6 +822,9 @@ fn open_playground() {
          }),
       ) {
          body.insert(&input, None);
+         if offset == 20 {
+            plain_input = Some(input);
+         }
       }
    }
    // Toggles on and off.
@@ -851,6 +941,37 @@ fn open_playground() {
       }
       body.insert(row, None);
    }
+   // Things buttons can do: toasts, notifications, clipboard, composer,
+   // links, and the file picker.
+   let _ = section(&body, "Actions");
+   let actions = node(
+      0,
+      &Component::Row(Stack {
+         gap: Space::Sm,
+         align: Align::Center,
+         wrap: true,
+      }),
+   );
+   if let Some(row) = &actions {
+      for (offset, text) in [
+         (40, "Toast"),
+         (41, "Notify"),
+         (42, "Picture circle"),
+         (43, "Picture square"),
+         (44, "Copy text"),
+         (45, "Insert trigger"),
+         (46, "Open repo"),
+         (47, "Pick a file"),
+         (48, "Set input"),
+         (49, "Toggle code highlight"),
+      ] {
+         let tag = named(offset, text);
+         if let Some(button) = demo_button(tag, text, None, ButtonStyle::Secondary, false, false) {
+            row.insert(&button, None);
+         }
+      }
+      body.insert(row, None);
+   }
    // Scrolling, one column and two.
    let _ = section(&body, "Scroll");
    let scroll = node(
@@ -907,6 +1028,13 @@ fn open_playground() {
    ) {
       root.insert(&intro, None);
    }
+   if let Some(notice) = label(
+      "Dev only. This playground has no real purpose except trying every element so real plugins don't have to.",
+      TextStyle::Label,
+      None,
+   ) {
+      root.insert(&notice, None);
+   }
    if let Some(scroller) = node(
       0,
       &Component::Scroll(Scroll {
@@ -932,6 +1060,9 @@ fn open_playground() {
          base,
          log,
          labels,
+         plain_input,
+         code: code_node,
+         code_on: false,
       });
    });
 }
@@ -943,8 +1074,8 @@ struct SunbirdCustomPlayground;
 #[sunbird_sdk::plugin(
    platform: "desktop",
    settings: Options,
-   grants: [gateway],
-   description: "Sunbird Custom Playground: every customizable element, live. Composer button opens the element page; a message containing cardplayground demos cards, tints, and badges",
+   grants: [gateway, messages],
+   description: "Dev-only Sunbird Custom Playground (no real purpose): every customizable element, live. Composer button opens the element page; a message containing cardplayground demos cards, tints, and badges",
    version: "0.1.0",
    author: "uhhwave"
 )]
@@ -993,6 +1124,90 @@ impl Plugin for SunbirdCustomPlayground {
       {
          OPEN_BUTTON.set(Some((button, mounted)));
       }
+      COMMAND.set(
+         register_with_options(
+            Hook::PlaygroundCmd.into(),
+            "playground",
+            "Dev-only playground command: transforms text and replies to you only",
+            &sunbird_sdk::command_options![
+               "text" => "The text to transform", text, required = true;
+               "mode" => "How to transform it", text,
+                  choices = ["echo", "upper", "reverse"];
+            ],
+            None,
+         )
+         .ok(),
+      );
+      ACTION.set(
+         add_message_action(
+            Hook::Act.into(),
+            &MessageAction {
+               row: Choice {
+                  label: "Playground action".to_owned(),
+                  icon: Some(Icon::Mana("PuzzlePiecePlus".to_owned())),
+                  danger: false,
+               },
+               priority: 0,
+               conditional: true,
+               children: vec![
+                  Choice {
+                     label: "Toast".to_owned(),
+                     icon: None,
+                     danger: false,
+                  },
+                  Choice {
+                     label: "Insert trigger".to_owned(),
+                     icon: None,
+                     danger: false,
+                  },
+               ],
+            },
+         )
+         .ok(),
+      );
+      COMPLETIONS.set(
+         add_completions(&[
+            Completion {
+               name: "playground".to_owned(),
+               insert: "cardplayground ".to_owned(),
+            },
+            Completion {
+               name: "pgtoast".to_owned(),
+               insert: "cardplayground toast-it ".to_owned(),
+            },
+         ])
+         .ok(),
+      );
+      if let Ok(panel) = add_user_panel(None) {
+         panel.update(Some(&Panel {
+            image: Some("https://cdn.discordapp.com/embed/avatars/0.png".to_owned()),
+            title: "Sunbird Custom Playground".to_owned(),
+            subtitle: "Dev only · no real purpose".to_owned(),
+            progress: Some(PanelProgress {
+               value: 0.42,
+               start: "0:42".to_owned(),
+               end: "1:00".to_owned(),
+            }),
+            buttons: vec![PanelButton {
+               tag: u32::from(Hook::OpenPage),
+               label: "Open page".to_owned(),
+               icon: Some(Icon::Mana("PuzzlePiecePlus".to_owned())),
+               active: false,
+            }],
+         }));
+         PANEL.set(Some(panel));
+      }
+      if let Ok(held) = add_shortcut(
+         u32::from(Hook::OpenPage),
+         &Shortcut {
+            key: "p".to_owned(),
+            ctrl: true,
+            shift: true,
+            alt: false,
+         },
+      ) {
+         SHORTCUT.set(Some(held));
+      }
       backfill().await;
       Ok(())
    }
@@ -1006,10 +1221,12 @@ impl Plugin for SunbirdCustomPlayground {
    }
 
    fn render(_tag: u32, id: u64) -> Option<Rendered> {
-      if !SAMPLES.with_borrow(|samples| samples.contains_key(&id)) {
+      let options = Options::load();
+      if !options.show_decoration
+         || !TRIGGERED.with_borrow(|triggered| triggered.contains(&id))
+      {
          return None;
       }
-      let options = Options::load();
       let pieces = if options.badge_text.trim().is_empty() {
          Vec::new()
       } else {
@@ -1057,16 +1274,112 @@ impl Plugin for SunbirdCustomPlayground {
             style: TextStyle::Body,
             color: None,
          }));
+         match tag.checked_sub(page.base) {
+            Some(40) => toast("Sunbird Custom Playground says hi"),
+            Some(41) => notify("Playground notification", Some("A sticky demo"), true),
+            Some(42) => notify_picture(
+               "Playground picture",
+               Some("Circle shape"),
+               false,
+               "https://cdn.discordapp.com/embed/avatars/0.png",
+               PictureShape::Circle,
+            ),
+            Some(43) => notify_picture(
+               "Playground picture",
+               Some("Square shape"),
+               false,
+               "https://picsum.photos/80/80",
+               PictureShape::Square,
+            ),
+            Some(44) => copy("cardplayground"),
+            Some(45) => {
+               let _ = insert_composer("cardplayground ");
+            },
+            Some(46) => {
+               let _ = open_url("https://github.com/uhhwave/sunbird");
+            },
+            Some(48) => {
+               if let Some(input) = &page.plain_input {
+                  input.set_input("set by button");
+               }
+            },
+            Some(49) => {
+               page.code_on = !page.code_on;
+               if let Some(code) = &page.code {
+                  let _ = code.set_code_highlight(page.code_on);
+               }
+            },
+            _ => {},
+         }
       });
       if dismissed {
          PAGE.with_borrow_mut(|page| *page = None);
       }
+      let picking = PAGE.with_borrow(|page| {
+         page.as_ref().is_some_and(|page| tag == page.base + 47)
+      });
+      if picking {
+         let text = match pick_file("image".to_owned()).await {
+            Some(file) => format!("Picked {} ({} bytes)", file.name, file.bytes.len()),
+            None => "No file picked".to_owned(),
+         };
+         PAGE.with_borrow_mut(|page| {
+            if let Some(page) = page.as_mut() {
+               let _ = page.log.update(&Component::Text(Text {
+                  value: text,
+                  style: TextStyle::Body,
+                  color: None,
+               }));
+            }
+         });
+      }
    }
 
    async fn setting_changed(_key: OptionsKey, _options: Options) {
-      let ids: Vec<u64> = SAMPLES.with_borrow(|samples| samples.keys().copied().collect());
+      let ids: Vec<u64> = TRIGGERED.with_borrow(|triggered| triggered.iter().copied().collect());
       for id in ids {
          store_sample(id);
+      }
+   }
+
+   async fn command(_tag: u32, args: String, _place: Place) -> Outcome {
+      let parsed = Value::parse(args.trim());
+      let field = |key: &str| {
+         parsed
+            .as_ref()
+            .filter(|value| value.kind() == Kind::Object)
+            .and_then(|value| value.get(key))
+            .and_then(|value| value.text())
+            .unwrap_or_default()
+      };
+      let text = field("text");
+      let text = text.trim();
+      if text.is_empty() {
+         return Outcome::Reply(
+            "Usage: /playground text:<text> mode:<echo|upper|reverse>. Dev only, no real purpose."
+               .to_owned(),
+         );
+      }
+      Outcome::Reply(match field("mode").as_str() {
+         "upper" => text.to_uppercase(),
+         "reverse" => text.chars().rev().collect(),
+         _ => text.to_owned(),
+      })
+   }
+
+   fn action_visible(_tag: u32, message: &Message) -> bool {
+      message
+         .id()
+         .is_some_and(|id| TRIGGERED.with_borrow(|triggered| triggered.contains(&id)))
+   }
+
+   async fn message_action(_tag: u32, child: Option<u32>, _message: &Message) {
+      match child {
+         Some(0) => toast("Playground action: toast"),
+         Some(1) => {
+            let _ = insert_composer("cardplayground ");
+         },
+         _ => {},
       }
    }
 
