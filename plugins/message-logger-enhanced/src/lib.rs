@@ -110,7 +110,7 @@ struct Options {
       key = "keepAcrossRestarts",
       title = "Keep history across restarts",
       description = "Save deleted messages on this device. Turning it off erases what was saved",
-      default = false
+      default = true
    )]
    keep_across_restarts: bool,
    #[setting(
@@ -180,6 +180,8 @@ struct DeletedRecord {
    content: String,
    time: u64,
    attachments: Vec<KeptAttachment>,
+   /// The message as it arrived, replayed on startup so its row returns.
+   raw: String,
 }
 
 thread_local! {
@@ -454,14 +456,21 @@ fn load_deleted() {
          content: text_of(&item, "content").unwrap_or_default(),
          time,
          attachments,
+         raw: text_of(&item, "raw").unwrap_or_default(),
       };
       let card = deleted_card(&record, scale());
+      let raw = record.raw.clone();
       DELETED.with_borrow_mut(|deleted| {
          deleted.insert(id, record);
       });
       CARDS.with_borrow_mut(|cards| {
          cards.insert(id, card);
       });
+      // The row itself is gone after a restart (the server deleted it and
+      // the store purged it), so replay it locally before its card draws.
+      if !raw.is_empty() {
+         let _ = enqueue(Event::MessageCreate.name(), &raw);
+      }
    }
 }
 
@@ -666,6 +675,7 @@ impl Plugin for MessageLoggerEnhanced {
          content: snapshot.content.clone(),
          time: now(),
          attachments: snapshot.attachments.clone(),
+         raw: snapshot.raw.clone(),
       };
       let card = deleted_card(&record, scale());
       DELETED.with_borrow_mut(|deleted| {
