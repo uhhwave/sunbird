@@ -10,7 +10,6 @@ use std::{
       PoisonError,
    },
    time::{
-      Duration,
       SystemTime,
       UNIX_EPOCH,
    },
@@ -18,7 +17,6 @@ use std::{
 
 use phoenix_runtime::discord::{
    InFlight,
-   RequestAction,
    api_path,
    watch_rewritten,
 };
@@ -28,7 +26,10 @@ use serde::{
 };
 use serde_json::value::RawValue;
 
-use crate::js;
+use crate::{
+   gateway_send,
+   js,
+};
 
 /// The Sunbird app's id. Discord has no app with it, and the index only needs
 /// a snowflake.
@@ -325,6 +326,7 @@ fn add_entries(body: Vec<u8>) -> Vec<u8> {
 struct Interaction {
    application_id: Id,
    channel_id:     Id,
+   nonce:          Option<Id>,
    data:           InteractionData,
 }
 
@@ -359,9 +361,50 @@ struct InteractionOption {
    value: serde_json::Value,
 }
 
-/// Runs the plugin command an interaction names and keeps the interaction from
-/// Discord, which has no Sunbird app to deliver it to.
-pub fn intercept(method: &str, path: &str, body: &[u8]) -> Option<RequestAction> {
+/// What Discord would hear from an app that answered at once.
+#[derive(Serialize)]
+struct Answered<'a> {
+   id:    String,
+   nonce: &'a str,
+}
+
+
+/// What the client hears once Discord has the interaction's 204.
+pub struct Answer {
+   nonce:   Option<String>,
+   channel: String,
+}
+
+impl Answer {
+   /// Tells the client the app took the interaction, and removes its pending
+   /// row: Phoenix keys that row by the nonce and keeps it after
+   /// `INTERACTION_SUCCESS`, "thinking" until the app's message arrives, and a
+   /// plugin command answers with none. The removal goes to Phoenix alone,
+   /// ahead of the events, so plugins never see a deleted message.
+   pub fn deliver(self) {
+      const DISCORD_EPOCH_MS: u128 = 1_420_070_400_000;
+
+      let Some(nonce) = self.nonce else {
+         return;
+      };
+      if !phoenix_runtime::local::delete(&self.channel, &nonce) {
+         log::warn!("commands: no MESSAGE_DELETE handler, the pending command stays");
+      }
+      let now = SystemTime::now()
+         .duration_since(UNIX_EPOCH)
+         .map_or(0, |since| since.as_millis());
+      let id = (now.saturating_sub(DISCORD_EPOCH_MS) << 22).to_string();
+      let answered = Answered { id, nonce: &nonce };
+      for event in ["INTERACTION_CREATE", "INTERACTION_SUCCESS"] {
+         gateway_send::inject(event, &answered);
+      }
+   }
+}
+
+/// Runs the plugin command an interaction names, and how to answer it when it
+/// was one. Discord has no Sunbird app to deliver the interaction to, so the
+/// request is answered here instead.
+pub fn intercept(method: &str, path: &str, body: &[u8]) -> Option<Answer> {
    if !method.eq_ignore_ascii_case("POST") || path.split('?').next() != Some("/interactions") {
       return None;
    }
@@ -369,11 +412,6 @@ pub fn intercept(method: &str, path: &str, body: &[u8]) -> Option<RequestAction>
    if &*interaction.application_id.as_str() != APP_ID {
       return None;
    }
-   // Answer before doing anything else: Discord's client keeps a local
-   // "waiting" placeholder for the command and clears it when the interaction
-   // succeeds. Without an answer the channel shows "The application did not
-   // respond" after a few seconds even though the plugin already ran.
-   answer(body);
    let name = interaction.data.name;
    // A wasm command that declared options gets them as one JSON object, so a
    // plugin reads `{"action":"save","name":"work"}` rather than parsing words.
@@ -393,6 +431,14 @@ pub fn intercept(method: &str, path: &str, body: &[u8]) -> Option<RequestAction>
          .unwrap_or_default()
    };
    let channel = interaction.channel_id.as_str().into_owned();
+   let answer = Answer {
+      nonce: interaction
+         .nonce
+         .as_ref()
+         .map(|nonce| nonce.as_str().into_owned()),
+      channel: channel.clone(),
+   };
+
    std::thread::spawn(move || {
       match phoenix_runtime::wasm::commands::run(&name, &args, channel.parse().ok()) {
          Some(phoenix_runtime::CommandOutcome::Send(text)) => {
@@ -413,133 +459,7 @@ pub fn intercept(method: &str, path: &str, body: &[u8]) -> Option<RequestAction>
          None => js::commands::run_and_send(&name, &args, &channel),
       }
    });
-   Some(RequestAction::Drop)
+   Some(answer)
 }
 
-fn answer(body: &[u8]) {
-   let Some(payload) = answered(body) else {
-      return;
-   };
-   let Some(event) = phoenix_runtime::gateway::event("INTERACTION_SUCCESS") else {
-      log::warn!("interaction: INTERACTION_SUCCESS not in this build's registry");
-      return;
-   };
-   // Discord records the pending command after the send hook returns, so a
-   // success event answered here can find nothing to clear and the channel
-   // falls back to "The application did not respond". Answer a moment later,
-   // and once more in case the first lands during the placeholder's redraw.
-   // Dispatch goes through the gateway queue straight to the handler: a
-   // frame handed to the receive stream without a sequence number is
-   // dropped by the session before it ever reaches that handler.
-   std::thread::spawn(move || {
-      for delay in [Duration::from_millis(300), Duration::from_millis(1200)] {
-         std::thread::sleep(delay);
-         phoenix_runtime::gateway::enqueue(event, payload.to_string());
-      }
-   });
-}
 
-/// The `INTERACTION_SUCCESS` payload that clears the message the client drew
-/// for a slash command.
-///
-/// The event parses as `InteractionDispatch`, which carries only id, nonce and
-/// `reason_code`, while the body is an `InteractionRequest` with many more
-/// fields. The client matches the message by nonce, so that is what the payload
-/// keeps; id shares the nonce when the request has none of its own, because the
-/// client has no server-assigned id to match yet.
-fn answered(body: &[u8]) -> Option<serde_json::Value> {
-   const DISCORD_EPOCH_MS: u128 = 1_420_070_400_000;
-
-   let request = serde_json::from_slice::<serde_json::Value>(body).ok()?;
-   let field = |key: &str| {
-      request
-         .get(key)
-         .filter(|value| !value.is_null())
-         .cloned()
-   };
-   let nonce = field("nonce");
-   let id = field("id");
-   // A pending command only clears when the nonce matches the message the
-   // client drew, so say which correlation the request offered: an unhappy
-   // answer here means Discord sent neither field and no reply can match.
-   let describe = |value: &Option<serde_json::Value>| match value {
-      Some(serde_json::Value::String(_)) => "string",
-      Some(serde_json::Value::Number(_)) => "number",
-      Some(_) => "other",
-      None => "none",
-   };
-   log::info!(
-      "interaction: answering with nonce={} id={}",
-      describe(&nonce),
-      describe(&id)
-   );
-   let nonce = nonce.or_else(|| id.clone()).unwrap_or_else(|| {
-      let now = SystemTime::now()
-         .duration_since(UNIX_EPOCH)
-         .map_or(0, |since| since.as_millis());
-      serde_json::Value::String((now.saturating_sub(DISCORD_EPOCH_MS) << 22).to_string())
-   });
-   // The dispatch the client clears pending commands on carries the id as
-   // a string snowflake and the nonce as a number, whatever shape the
-   // request sent them in.
-   let nonce_text = match &nonce {
-      serde_json::Value::String(text) => text.clone(),
-      other => other.to_string(),
-   };
-   let nonce = nonce_text
-      .parse::<u64>()
-      .map_or_else(|_| nonce, |value| serde_json::json!(value));
-   let id = match id {
-      Some(serde_json::Value::String(text)) => serde_json::Value::String(text),
-      Some(other) => serde_json::Value::String(other.to_string()),
-      None => serde_json::Value::String(nonce_text),
-   };
-   Some(serde_json::json!({
-      "id": id,
-      "nonce": nonce,
-      "reason_code": serde_json::Value::Null,
-   }))
-}
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-
-   #[test]
-   fn answered_keeps_the_nonce_the_request_sent() {
-      let payload = answered(
-         br#"{"application_id":"1","channel_id":"2","nonce":"9007199254740993",
-              "data":{"name":"preview"}}"#,
-      )
-      .expect("a JSON request answers");
-      assert_eq!(payload["nonce"], serde_json::json!(9_007_199_254_740_993_u64));
-      assert_eq!(payload["id"], "9007199254740993");
-   }
-
-   #[test]
-   fn answered_keeps_a_numeric_nonce_numeric() {
-      let payload = answered(br#"{"nonce":9007199254740993}"#).expect("a JSON request answers");
-      assert_eq!(payload["nonce"], serde_json::json!(9_007_199_254_740_993_u64));
-   }
-
-   #[test]
-   fn answered_uses_the_id_when_there_is_no_nonce() {
-      let payload = answered(br#"{"id":"42"}"#).expect("a JSON request answers");
-      assert_eq!(payload["id"], "42");
-      assert_eq!(payload["nonce"], serde_json::json!(42));
-   }
-
-   #[test]
-   fn answered_invents_a_snowflake_without_id_or_nonce() {
-      let payload = answered(br#"{"data":{}}"#).expect("a JSON request answers");
-      let nonce = payload["nonce"].as_u64().expect("a numeric snowflake");
-      assert!(nonce > 0);
-      assert_eq!(payload["id"].as_str(), Some(nonce.to_string().as_str()));
-   }
-
-   #[test]
-   fn answered_ignores_a_body_that_is_not_json() {
-      assert!(answered(b"").is_none());
-      assert!(answered(b"not json").is_none());
-   }
-}
