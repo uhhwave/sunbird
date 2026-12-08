@@ -1286,7 +1286,9 @@ impl Platform for Desktop {
             "Open User Settings -> Sunbird, or press {} for DevTools",
             phoenix_ui_desktop::DEVTOOLS_SHORTCUT
          );
-         phoenix_ui_desktop::notify("Sunbird ready", Some(&ready_body));
+         if phoenix_runtime::first_time("ready-notice", &ready_body) {
+            phoenix_ui_desktop::notify("Sunbird ready", Some(&ready_body));
+         }
       }
       #[cfg(any(windows, target_os = "linux"))]
       discord_prompt::install();

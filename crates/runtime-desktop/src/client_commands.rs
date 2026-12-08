@@ -225,7 +225,7 @@ unsafe extern "C" fn get_detour(out: *mut u8, client: *const usize, channel: u64
          if arc != ON_SCREEN.load(Ordering::Relaxed) {
             keep(arc);
             ON_SCREEN.store(arc, Ordering::Release);
-            log::info!("commands: the account on screen's client took over");
+            log::debug!("commands: the account on screen's client took over");
          }
          #[cfg(any(x86_desktop, target_os = "macos"))]
          if let Some(entity) = crate::composer::active_view() {
