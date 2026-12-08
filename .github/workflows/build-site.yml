@@ -185,7 +185,7 @@ jobs:
           mv desktop/desktop-Windows-ARM64/phoenix-inject.exe web/plugins/sunbird-windows-aarch64.exe
           mv desktop/desktop-Linux-X64/libphoenix.so web/plugins/libphoenix-linux-x86_64.so
           mv desktop/desktop-Linux-ARM64/libphoenix.so web/plugins/libphoenix-linux-aarch64.so
-          mv desktop/desktop-macOS-ARM64/release/libphoenix.dylib web/plugins/libphoenix-macos-arm64.dylib
+          mv desktop/desktop-macOS-ARM64/aarch64-apple-darwin/release/libphoenix.dylib web/plugins/libphoenix-macos-arm64.dylib
           mv desktop/desktop-macOS-ARM64/x86_64-apple-darwin/release/libphoenix.dylib web/plugins/libphoenix-macos-x86_64.dylib
           cp scripts/sunbird-linux.sh web/plugins/sunbird-linux.sh
           cp scripts/sunbird-macos.sh web/plugins/sunbird-macos.sh
