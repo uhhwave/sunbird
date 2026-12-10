@@ -143,9 +143,12 @@ impl commands::Host for Guest {
                commands::OptionKind::Number => WasmOptionKind::Number,
                commands::OptionKind::User => WasmOptionKind::User,
                commands::OptionKind::Channel => WasmOptionKind::Channel,
+               commands::OptionKind::Role => WasmOptionKind::Role,
+               commands::OptionKind::Mentionable => WasmOptionKind::Mentionable,
+               commands::OptionKind::Attachment => WasmOptionKind::Attachment,
             },
             required:    option.required,
-            choices:     option.choices,
+            choices:     option.choices.into_iter().map(|choice| choice.name).collect(),
          })
          .collect();
       self.register_command(tag, &name, description, options, icon, Takes::Text)

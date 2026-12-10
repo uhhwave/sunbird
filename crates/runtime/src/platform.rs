@@ -804,6 +804,9 @@ pub enum WasmOptionKind {
    Number,
    User,
    Channel,
+   Role,
+   Mentionable,
+   Attachment,
 }
 
 /// What a wasm slash command left to do once its reply was shown.

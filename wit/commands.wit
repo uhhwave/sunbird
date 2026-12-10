@@ -5,18 +5,6 @@ interface commands {
 
    enum command-error { not-on-this-platform, taken }
 
-   /// What Discord lets a user type for an option. `choices` only applies to
-   /// string and integer options.
-   enum option-kind { text, integer, boolean, number, user, channel }
-
-   record command-option {
-      name: string,
-      description: string,
-      kind: option-kind,
-      required: bool,
-      choices: list<string>,
-   }
-
    /// Why `declare` refused a command.
    variant declare-error {
       not-on-this-platform,
