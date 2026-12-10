@@ -406,9 +406,11 @@ impl DesktopHost for Host {
       zenity.args([
          "--file-selection".to_owned(),
          format!("--title={}", pick.title),
-         format!("--file-filter={} | {patterns}", pick.label),
-         "--file-filter=All Files | *".to_owned(),
       ]);
+      if !pick.extensions.is_empty() {
+         zenity.arg(format!("--file-filter={} | {patterns}", pick.label));
+      }
+      zenity.arg("--file-filter=All Files | *");
       let mut kdialog = Command::new("kdialog");
       kdialog.args([
          "--title",

@@ -1,6 +1,5 @@
 // hooks libdiscord_gateway's SocketSink::start_send vtable slot for
-// phoenix.gateway.onSend, and its streams' poll_next to hand the gateway frames
-// Discord never sent
+// phoenix.gateway.onSend
 
 use std::{
    collections::VecDeque,
@@ -125,9 +124,6 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
          return;
       },
    };
-   // located first, since the start_send swap hides the SocketSink
-   let recv = crate::located::get("gateway::recv", || gateway::recv(ix));
-
    let (start_send_addr, detour_addr) = if crate::X86_CODE {
       (found.start_send_fn, start_send_detour as *const () as usize)
    } else {
@@ -157,6 +153,9 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
       .iter()
       .map(|&slot| (slot, detour_addr))
       .collect::<Vec<_>>();
+   // located first, since the start_send swap hides the SocketSink
+   let recv = crate::located::get("gateway::recv", || gateway::recv(ix));
+
    // SAFETY: each slot is a verified .rdata vtable slot holding start_send_fn.
    match unsafe { image.swap_words(&writes) } {
       Ok(_) => log::info!(

@@ -237,7 +237,7 @@ impl<'img> Index<'img> {
       let tables = self.build_tables(&self.functions);
       // The calls are sorted by target, so one walk along the sorted functions
       // finds each target's function.
-      let (mut leaves, mut listed, mut previous) = (Vec::new(), 0, None);
+      let (mut leaves, mut splits, mut listed, mut previous) = (Vec::new(), Vec::new(), 0, None);
       for r in tables.calls.0.iter() {
          let target = self.base + (r >> 32) as usize;
          if previous.replace(target) == Some(target) {
@@ -252,11 +252,16 @@ impl<'img> Index<'img> {
          }
          let inside = listed
             .checked_sub(1)
-            .is_some_and(|last| target < self.functions[last].1);
-         if !inside && self.image.is_code(target) {
-            leaves.push(target);
+            .filter(|&last| target < self.functions[last].1);
+         match inside {
+            None if self.image.is_code(target) => leaves.push(target),
+            Some(last) if self.functions[last].0 != target && self.thumb_prologue(target) => {
+               splits.push(target);
+            },
+            _ => {},
          }
       }
+      self.split_at(&splits);
       let mut added = Vec::with_capacity(leaves.len());
       for (at, &start) in leaves.iter().enumerate() {
          let next_listed = self.functions[self
@@ -294,6 +299,41 @@ impl<'img> Index<'img> {
       self.functions.extend(added);
       self.functions.sort_unstable();
       drop(self.tables.set(tables));
+   }
+
+   /// Whether `addr` opens with a Thumb `push` that saves `lr`. ld merges
+   /// adjacent `.ARM.exidx` entries with the same unwind data, so one listed
+   /// span can hold several functions, and a call into it lands on one of
+   /// these.
+   fn thumb_prologue(&self, addr: usize) -> bool {
+      if self.isa != Isa::Thumb2 {
+         return false;
+      }
+      let Some(&[lo, hi, lo2, hi2]) = self.image.read(addr, 4) else {
+         return false;
+      };
+      let (first, second) = (u16::from_le_bytes([lo, hi]), u16::from_le_bytes([lo2, hi2]));
+      first & 0xFF00 == 0xB500 || (first == 0xE92D && second & 0x4000 != 0)
+   }
+
+   /// Ends each listed function at the starts in `splits` inside it.
+   fn split_at(&mut self, splits: &[usize]) {
+      if splits.is_empty() {
+         return;
+      }
+      let mut split = Vec::with_capacity(self.functions.len() + splits.len());
+      let mut next = splits.iter().copied().peekable();
+      for &(start, end) in &self.functions {
+         let mut from = start;
+         while let Some(at) = next.next_if(|&at| at < end) {
+            if at > from {
+               split.push((from, at));
+               from = at;
+            }
+         }
+         split.push((from, end));
+      }
+      self.functions = split;
    }
 
    /// The function holding `addr`.
@@ -334,7 +374,8 @@ impl<'img> Index<'img> {
          .ok_or_else(|| format!("{start:#x} starts no function"))
    }
 
-   fn funcs(&self, sites: impl IntoIterator<Item = usize>) -> Funcs<'_> {
+   /// The functions holding `sites`, each once.
+   pub fn funcs(&self, sites: impl IntoIterator<Item = usize>) -> Funcs<'_> {
       let mut list = sites
          .into_iter()
          .filter_map(|site| self.function(site))

@@ -231,7 +231,11 @@ pub struct Exports {
    messages:      Option<handlers::messages_handler::Guest>,
    cards:         Option<handlers::card_handler::Guest>,
    arguments:     Option<handlers::arguments_handler::Guest>,
+   suggestions:   Option<handlers::suggestions_handler::Guest>,
+   invocations:   Option<handlers::invocations_handler::Guest>,
+   option_hints:  Option<handlers::option_suggestions_handler::Guest>,
    gif:           Option<handlers::gif_handler::Guest>,
+   account:       Option<handlers::account_handler::Guest>,
 }
 
 use bindings::exports::sunbird::plugin as handlers;
@@ -263,7 +267,11 @@ impl Exports {
          messages:      optional!(messages_handler),
          cards:         optional!(card_handler),
          arguments:     optional!(arguments_handler),
+         suggestions:   optional!(suggestions_handler),
+         invocations:   optional!(invocations_handler),
+         option_hints:  optional!(option_suggestions_handler),
          gif:           optional!(gif_handler),
+         account:       optional!(account_handler),
       })
    }
 }
@@ -941,6 +949,9 @@ impl Host {
       if let Lifecycle::Running { session, .. } = old {
          session.close();
       }
+      // The new session loads its native libraries again, whose `init` runs
+      // on the same image and expects the old hooks gone.
+      crate::native::unload(name);
       self.restart(&plugin, token);
    }
 
@@ -1007,6 +1018,22 @@ impl Host {
             }
          })
       }));
+   }
+
+   /// Tells every running plugin that exports `account-handler` that `user`
+   /// came to the front.
+   pub fn account_switched(&self, user: u64) {
+      let plugins = lock(&self.plugins).values().cloned().collect::<Vec<_>>();
+      for session in plugins.iter().filter_map(|plugin| plugin.session()) {
+         session.run(Box::new(move |accessor, instance| {
+            Box::pin(async move {
+               match instance.account.as_ref() {
+                  Some(handler) => handler.call_switched(accessor, user).await,
+                  None => Ok(()),
+               }
+            })
+         }));
+      }
    }
 
    /// Each running plugin's settings choices, for `plugins.json`.
@@ -1091,6 +1118,7 @@ impl Plugin {
          if let Lifecycle::Running { session, .. } = old {
             session.close();
          }
+         crate::native::unload(name);
          return;
       };
       log::error!("[{name}] trapped, restarting in {wait:?}: {err:#}");
@@ -1100,6 +1128,7 @@ impl Plugin {
       if let Lifecycle::Running { session, .. } = old {
          session.close();
       }
+      crate::native::unload(name);
       let (Some(exec), Some(host)) = (session::exec(), host()) else {
          return;
       };

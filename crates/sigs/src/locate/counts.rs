@@ -10,10 +10,14 @@ use crate::{
       Reg,
       Step,
       Value,
-      flow,
+      flow::{
+         self,
+         Val,
+      },
    },
    locate::{
       entry_hookable,
+      regs_of,
       stack_arity,
    },
    one,
@@ -328,17 +332,20 @@ fn sorts_relationships(func: &Func<'_>) -> bool {
 
 /// Whether `func` switches on relationship types 1 to 4 through a jump table,
 /// indexed by the type less 1 after a bound check against 3, which Windows
-/// compiles its tally to since 2.0.3.
+/// compiles its tally to since 2.0.3. Linux 2.0.100825 loads the table's
+/// address between the check and the load.
 fn switches_relationships(func: &Func<'_>) -> bool {
-   func.steps().windows(3).any(|three| {
-      matches!(
-         (three[0].op, three[1].op, three[2].op),
-         (
-            Op::Cmp { reg, value: 3 },
-            Op::Branch(_),
-            Op::LoadIndexed { index, scale: 4, .. },
-         ) if index == reg
-      )
+   let steps = func.steps();
+   steps.iter().enumerate().any(|(at, step)| {
+      let Op::Cmp { reg, value: 3 } = step.op else {
+         return false;
+      };
+      matches!(steps.get(at + 1).map(|step| step.op), Some(Op::Branch(_)))
+         && steps
+            .iter()
+            .skip(at + 2)
+            .take(2)
+            .any(|step| matches!(step.op, Op::LoadIndexed { index, scale: 4, .. } if index == reg))
    })
 }
 
@@ -404,14 +411,48 @@ fn badge_call<'ix>(ix: &'ix Index<'ix>, id: &[u8]) -> Found<(Func<'ix>, usize, u
 }
 
 /// Follows the count argument of the call at `site` in `list` back through
-/// register copies to the call that returned it.
+/// register copies and stack spills to the call that returned it.
 fn count_source(ix: &Index<'_>, list: &Func<'_>, site: usize) -> Found<usize> {
    let mut reg = ix.isa.slot_arg(2).ok_or("no count argument register")?;
    let steps = list.steps();
+   let regs = regs_of(ix, &steps);
+   let frame = |index: usize, base: Reg, offset: isize| {
+      match regs[index][usize::from(base)] {
+         Val::Stack(at) => Some(at + offset),
+         _ => None,
+      }
+   };
+   // The frame slot the count was reloaded from, while looking for its store.
+   let mut spilled = None;
    let before = steps.partition_point(|step| step.at < site);
-   for step in steps[..before].iter().rev() {
+   for (index, step) in steps[..before].iter().enumerate().rev() {
+      if let Some(slot) = spilled {
+         if let Op::Store {
+            value,
+            base,
+            offset,
+            ..
+         } = step.op
+            && frame(index, base, offset) == Some(slot)
+         {
+            let Value::Reg(value) = value else {
+               return Err(format!("the count at {:#x} is a constant", step.at));
+            };
+            reg = value;
+            spilled = None;
+         }
+         continue;
+      }
       match step.op {
          Op::Move { dst, src } if dst == reg => reg = src,
+         Op::Load {
+            reg: dst,
+            base,
+            offset,
+            ..
+         } if dst == reg && frame(index, base, offset).is_some() => {
+            spilled = frame(index, base, offset);
+         },
          Op::Call(target) if reg == ix.isa.ret() => {
             if let Some(callee) = list.through_outlined(target) {
                return Ok(callee);

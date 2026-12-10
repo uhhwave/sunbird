@@ -190,12 +190,14 @@ fn name_builder(ix: &Index<'_>, anchors: &[usize]) -> Found<MemberRow> {
    for row in func.flat_callers().iter() {
       let code = Code::new(ix, row.flat_steps());
       for built in (0..code.steps.len()).filter(|&at| callee(&code.steps[at]) == Some(builder)) {
-         let add = adds_name(ix.isa, &code, built).ok_or_else(|| {
-            format!(
-               "no row adds the member name built at {:#x}",
-               code.steps[built].at
-            )
-         })?;
+         let add = adds_name(ix.isa, &code, built)
+            .or_else(|| adds_kept_name(ix.isa, &code, built))
+            .ok_or_else(|| {
+               format!(
+                  "no row adds the member name built at {:#x}",
+                  code.steps[built].at
+               )
+            })?;
          // arm64 hooks the adds at their entries.
          if let Some(target) = callee(&code.steps[add]) {
             super::entry_hookable(ix, target)?;
@@ -277,25 +279,84 @@ fn handed_id(
 
 /// The call adding the node the builder call at `built` returned to the row:
 /// the row spills the node, copies it into a frame struct, and hands the
-/// struct's address to the next call as its second argument.
+/// struct's address to the next call as its second argument. Linux
+/// 2.0.100825 keeps the node in a callee-saved register instead, storing it
+/// into the struct straight from there.
 fn adds_name(isa: Isa, code: &Code, built: usize) -> Option<usize> {
    let second = isa.arg(1)?;
    let end = code.steps.len();
-   let stored = |from: usize, reg: Reg| {
-      (from + 1..end.min(from + NEAR)).find_map(|at| {
-         let (value, base, offset) = store(&code.steps[at])?;
-         (value == reg)
-            .then(|| code.stack(at, base, offset))
-            .flatten()
-            .map(|slot| (at, slot))
+   let stored_within = |from: usize, reach: usize, reg: Reg| {
+      (from + 1..end.min(from + reach))
+         .take_while(|&at| at == from + 1 || code.steps[at - 1].writes & 1 << reg == 0)
+         .find_map(|at| {
+            let (value, base, offset) = store(&code.steps[at])?;
+            (value == reg)
+               .then(|| code.stack(at, base, offset))
+               .flatten()
+               .map(|slot| (at, slot))
+         })
+   };
+   let stored = |from: usize, reg: Reg| stored_within(from, NEAR, reg);
+   let reloaded = || {
+      let (spilled, slot) = stored(built, isa.ret())?;
+      (spilled + 1..end.min(spilled + CHILD_REACH)).find_map(|at| {
+         let (reg, base, offset) = load(&code.steps[at])?;
+         (code.stack(at, base, offset) == Some(slot)).then_some((at, reg))
       })
    };
-   let (spilled, slot) = stored(built, isa.ret())?;
-   let (loaded, reg) = (spilled + 1..end.min(spilled + CHILD_REACH)).find_map(|at| {
-      let (reg, base, offset) = load(&code.steps[at])?;
-      (code.stack(at, base, offset) == Some(slot)).then_some((at, reg))
+   let held = || {
+      (built + 1..end.min(built + NEAR)).find_map(|at| {
+         match code.steps[at].op {
+            Op::Move { dst, src }
+               if src == isa.ret() && SAVED.iter().any(|&(reg, _)| reg == dst) =>
+            {
+               Some((at, dst))
+            },
+            _ => None,
+         }
+      })
+   };
+   let (copied, field) = reloaded()
+      .and_then(|(loaded, reg)| stored(loaded, reg))
+      .or_else(|| {
+         let (moved, reg) = held()?;
+         stored_within(moved, CHILD_REACH, reg)
+      })?;
+   (copied + 1..end.min(copied + CALL_REACH))
+      .find(|&at| callee(&code.steps[at]).is_some())
+      .filter(|&at| {
+         matches!(code.regs[at][usize::from(second)], Val::Stack(start) if (0..0x40).contains(&(field - start)))
+      })
+}
+
+/// [`adds_name`] where macOS 2.0.100825 keeps the node in a callee-saved
+/// register instead of spilling it, and copies it from there into the parts.
+fn adds_kept_name(isa: Isa, code: &Code, built: usize) -> Option<usize> {
+   if isa != Isa::Aarch64 {
+      return None;
+   }
+   let second = isa.arg(1)?;
+   let end = code.steps.len();
+   let (moved, kept) = (built + 1..end.min(built + NEAR)).find_map(|at| {
+      match code.steps[at].op {
+         Op::Move { dst, src } if src == isa.ret() && (19..=28).contains(&dst) => Some((at, dst)),
+         _ => None,
+      }
    })?;
-   let (copied, field) = stored(loaded, reg)?;
+   let mut field = None;
+   for at in moved + 1..end.min(moved + CHILD_REACH) {
+      if let Some((value, base, offset)) = store(&code.steps[at])
+         && value == kept
+         && let Some(slot) = code.stack(at, base, offset)
+      {
+         field = Some((at, slot));
+         break;
+      }
+      if code.steps[at].writes & 1 << kept != 0 {
+         return None;
+      }
+   }
+   let (copied, field) = field?;
    (copied + 1..end.min(copied + CALL_REACH))
       .find(|&at| callee(&code.steps[at]).is_some())
       .filter(|&at| {
@@ -588,7 +649,8 @@ pub fn dm_row(ix: &Index<'_>) -> Found<DmRow> {
          .and_then(|incoming| super::gpui::argument_spill(ix, &code.steps, call, base, incoming));
       (some, user, Recipient::Frame(frame), window)
    } else {
-      let (some, user) = dm_props(isa, &code.steps).ok_or("DM recipient props not decoded")?;
+      let (some, user) = dm_props(isa, &code.steps)
+         .ok_or_else(|| format!("DM recipient props not decoded in {:#x}", row.start))?;
       (some, user, Recipient::Props { child }, None)
    };
    Ok(DmRow {
@@ -704,8 +766,11 @@ fn dm_props(isa: Isa, steps: &[Step]) -> Option<(usize, usize)> {
 /// Whether `reg` is tested as an `Option` tag within 4 steps of `from`, or
 /// of its reload after a spill to the stack while it lives (macOS keeps it in a
 /// callee-saved register and spills it long after, Windows spills it below
-/// `x29`).
+/// `x29`), or through a register copy while one lives (Windows 2.0.100825
+/// keeps it in a callee-saved register and tests a copy 280 steps later).
 fn tested(steps: &[Step], from: usize, reg: Reg) -> bool {
+   /// Past the 280 steps Windows 2.0.100825 keeps the copy.
+   const KEPT: usize = 0x200;
    let within = |from: usize, reg: Reg| {
       for step in steps.iter().skip(from).take(4) {
          if matches!(step.native, Native::Arm64(Insn::Tbz { rt, bit: 0, .. } | Insn::Cbz { rt, .. }) if rt == reg)
@@ -755,6 +820,31 @@ fn tested(steps: &[Step], from: usize, reg: Reg) -> bool {
          _ => None,
       }
    });
+   let copied = || {
+      let mut held = 1u32 << reg;
+      for step in steps.iter().skip(from).take(KEPT) {
+         if let Native::Arm64(Insn::Tbz { rt, bit: 0, .. } | Insn::Cbz { rt, .. }) = step.native
+            && held & 1 << rt != 0
+         {
+            return true;
+         }
+         let moved = match step.op {
+            Op::Move { dst, src } if held & 1 << src != 0 => Some(dst),
+            _ => None,
+         };
+         held &= !step.writes;
+         if flow::calls(step) {
+            held &= !Isa::Aarch64.caller_saved();
+         }
+         if let Some(dst) = moved {
+            held |= 1 << dst;
+         }
+         if held == 0 {
+            return false;
+         }
+      }
+      false
+   };
    within(from, reg)
       || spill.is_some_and(|spill| {
          steps.iter().enumerate().skip(from).any(|(at, step)| {
@@ -762,6 +852,7 @@ fn tested(steps: &[Step], from: usize, reg: Reg) -> bool {
                if (base, offset) == spill && within(at + 1, loaded))
          })
       })
+      || copied()
 }
 
 /// The call from `from` on whose return slot holds what is at the stack
@@ -902,7 +993,7 @@ fn loaders<'ix>(ix: &'ix Index<'_>, anchors: &[usize]) -> Vec<Func<'ix>> {
 
 /// Whether x86 functions `first` and `second` run the same instructions up
 /// to their first `ret`. ELF builds keep a copy of `Div::child` per crate.
-fn same_code(ix: &Index<'_>, first: usize, second: usize) -> bool {
+pub(crate) fn same_code(ix: &Index<'_>, first: usize, second: usize) -> bool {
    let body = |start: usize| {
       let func = ix.func(start).ok()?;
       let steps = func.head(0x100);

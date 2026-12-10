@@ -63,7 +63,15 @@ use phoenix_sigs::{
       },
       commands::{
          self,
+         BuiltinChoices,
+         BuiltinCode,
+         BuiltinLookup,
+         BuiltinRun,
+         BuiltinSections,
+         BuiltinTable,
+         Callee,
          Commands,
+         OptionLayout,
       },
       counts::{
          self,
@@ -251,6 +259,9 @@ pub static GPUI: Locator<Gpui> = Locator::new("locate::gpui::gpui", |ix| gpui::g
 #[cfg(any(x86_desktop, arm64_desktop))]
 pub static COMPOSER_INPUT: Locator<gpui::composer_input::ComposerInput> =
    Locator::new("gpui::composer_input", |ix| gpui::composer_input::locate(ix));
+#[cfg(any(x86_desktop, target_os = "macos"))]
+pub static RICH_TEXT_FOCUS: Locator<gpui::composer_input::RichTextFocus> =
+   Locator::new("gpui::composer_input::focus", |ix| gpui::composer_input::focus(ix));
 pub static GPUI_LAYOUTS: Locator<GpuiLayout> = Locator::new("gpui_layout::gpui_layouts", |ix| {
    gpui_layout::gpui_layouts(ix, &GPUI.get(ix)?)
 });
@@ -295,13 +306,46 @@ pub static MANA_THEME: Locator<ManaTheme> =
    Locator::new("mana_theme::mana_theme", |ix| mana_theme::mana_theme(ix));
 pub static SCENE_DRAW: Locator<SceneDraw> =
    Locator::new("mana_theme::scene_draw", |ix| mana_theme::scene_draw(ix));
-#[cfg(x86_desktop)]
+#[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
 pub static WINDOW_FRAMES: Locator<phoenix_sigs::locate::frames::WindowFrames> =
    Locator::new("frames::window_frames", |ix| {
       phoenix_sigs::locate::frames::window_frames(ix)
    });
 pub static COMMANDS: Locator<Commands> =
    Locator::new("commands::commands", |ix| commands::commands(ix));
+pub static BUILTIN_TABLE: Locator<BuiltinTable> =
+   Locator::new("commands::builtin_table", |ix| commands::builtin_table(ix));
+pub static BUILTIN_CODE: Locator<BuiltinCode> = Locator::new("commands::builtin_code", |ix| {
+   commands::builtin_code(ix, &BUILTIN_TABLE.get(ix)?)
+});
+pub static SUBMIT: Locator<Callee> = Locator::new("commands::submit", |ix| commands::submit(ix));
+pub static BUILTIN_RUN: Locator<BuiltinRun> = Locator::new("commands::builtin_run", |ix| {
+   commands::builtin_run(ix, &BUILTIN_CODE.get(ix)?)
+});
+pub static BUILTIN_LOOKUP: Locator<BuiltinLookup> =
+   Locator::new("commands::builtin_lookup", |ix| {
+      commands::builtin_lookup(
+         ix,
+         &BUILTIN_TABLE.get(ix)?,
+         &BUILTIN_RUN.get(ix)?,
+         SUBMIT.get(ix)?,
+      )
+   });
+pub static BUILTIN_ANALYTICS: Locator<Callee> = Locator::new("commands::builtin_analytics", |ix| {
+   commands::builtin_analytics(ix, &BUILTIN_LOOKUP.get(ix)?)
+});
+pub static BUILTIN_CHOICES: Locator<BuiltinChoices> =
+   Locator::new("commands::builtin_choices", |ix| {
+      commands::builtin_choices(ix, &BUILTIN_CODE.get(ix)?)
+   });
+pub static BUILTIN_OPTIONS: Locator<OptionLayout> =
+   Locator::new("commands::builtin_option_layout", |ix| {
+      commands::builtin_option_layout(ix, &BUILTIN_CHOICES.get(ix)?)
+   });
+pub static BUILTIN_SECTIONS: Locator<BuiltinSections> =
+   Locator::new("commands::builtin_sections", |ix| {
+      commands::builtin_sections(ix, &BUILTIN_TABLE.get(ix)?, &BUILTIN_CODE.get(ix)?)
+   });
 pub static GUILD_AFK: Locator<GuildAfk> =
    Locator::new("call_idle::guild_afk", |ix| call_idle::guild_afk(ix));
 pub static VIEWS: Locator<Views> = Locator::new("views::views", |ix| views::views(ix));
@@ -383,11 +427,20 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &BUILD_EXPIRY,
       &MANA_THEME,
       &COMMANDS,
+      &BUILTIN_TABLE,
+      &BUILTIN_CODE,
+      &SUBMIT,
+      &BUILTIN_RUN,
+      &BUILTIN_LOOKUP,
+      &BUILTIN_ANALYTICS,
+      &BUILTIN_CHOICES,
+      &BUILTIN_OPTIONS,
+      &BUILTIN_SECTIONS,
       &GUILD_AFK,
       &VIEWS,
       &PANE_COMMANDS,
       &SCENE_DRAW,
-      #[cfg(x86_desktop)]
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       &WINDOW_FRAMES,
       &AVATAR_VIEWER,
       &FAVORITE_MEDIA,

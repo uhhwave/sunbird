@@ -832,9 +832,9 @@ fn converts_color(ix: &Index<'_>, func: usize, push_child: usize) -> bool {
 ///
 /// `child_node` tags its child 0 and pushes it with one call; the text push
 /// tags its `SmolStr` 1 and pushes it with that same call, passing the same
-/// node kind. Every node the builders make opens a chain with `node_new`,
-/// which reads no argument, and each builder colors its timestamp with
-/// `text_color`.
+/// node kind or a copy of it. Every node the builders make opens a chain with
+/// `node_new`, which reads no argument, and each builder colors its timestamp
+/// with `text_color`.
 pub fn node_text(ix: &Index<'_>, header: &MessageHeader) -> Found<NodeText> {
    const HEAD: usize = 24;
    let isa = ix.isa;
@@ -852,9 +852,12 @@ pub fn node_text(ix: &Index<'_>, header: &MessageHeader) -> Found<NodeText> {
       })
    };
    let child_kind = kind_of(&child_node.head(HEAD)).ok_or("child_node passes no node kind")?;
+   // (push, its size, whether it passes child_node's own kind rather than a
+   // copy)
    let pushes = push_child
       .flat_callers()
-      .filter(|func| {
+      .iter()
+      .filter_map(|func| {
          let steps = func.head(HEAD);
          let regs = regs_of(ix, &steps);
          let tags_text = steps.iter().zip(&regs).any(|(step, regs)| {
@@ -864,12 +867,30 @@ pub fn node_text(ix: &Index<'_>, header: &MessageHeader) -> Found<NodeText> {
                   if matches!(regs[usize::from(base)], Val::Stack(_))
             )
          });
-         tags_text && kind_of(&steps) == Some(child_kind)
+         let kind = kind_of(&steps)?;
+         let own = kind == child_kind;
+         (tags_text && (own || rows::same_code(ix, kind, child_kind))).then_some((
+            func.start,
+            func.end - func.start,
+            own,
+         ))
       })
-      .iter()
-      .map(|func| func.start)
       .collect::<Vec<_>>();
-   let push = one("node push_text", &pushes)?;
+   let owns = pushes
+      .iter()
+      .filter(|&&(_, _, own)| own)
+      .map(|&(push, ..)| push)
+      .collect::<Vec<_>>();
+   // 100825 builds keep a copy of the push and its kind per crate, and none
+   // in child_node's: any copy works as long as they are all the one function.
+   let push = if owns.is_empty() && pushes.windows(2).all(|pair| pair[0].1 == pair[1].1) {
+      pushes
+         .first()
+         .map(|&(push, ..)| push)
+         .ok_or("node push_text matched 0 times")?
+   } else {
+      one("node push_text", &owns)?
+   };
 
    let builders = builders(header);
    let ret = isa.ret();

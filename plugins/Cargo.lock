@@ -16,6 +16,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "always-super"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "anonymise-file-names"
 version = "1.2.0"
 dependencies = [
@@ -37,6 +44,13 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 [[package]]
 name = "better-gif-picker"
 version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "bigger-stream-preview"
+version = "1.0.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -91,6 +105,13 @@ dependencies = [
 [[package]]
 name = "collapse-channels"
 version = "0.2.1"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "ctrl-enter-send"
+version = "0.1.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -371,7 +392,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "message-latency"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -398,6 +419,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-titlebar"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "new-guild-settings"
 version = "0.1.0"
 dependencies = [
@@ -406,6 +434,13 @@ dependencies = [
 
 [[package]]
 name = "no-accidental-calls"
+version = "0.1.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "no-ads"
 version = "0.1.0"
 dependencies = [
  "sunbird-sdk",
@@ -593,6 +628,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "send-timestamps"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -714,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk"
-version = "0.7.2"
+version = "0.8.1"
 dependencies = [
  "sunbird-sdk-macros",
  "talc",
@@ -723,7 +765,7 @@ dependencies = [
 
 [[package]]
 name = "sunbird-sdk-macros"
-version = "0.7.2"
+version = "0.8.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -803,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "valid-user"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "sunbird-sdk",
 ]

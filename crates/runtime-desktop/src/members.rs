@@ -43,6 +43,7 @@ use crate::redraw::{self, Target};
 use crate::{
    accessories::{
       RenderedAccessory,
+      Side,
       render_now,
    },
    cache::{
@@ -92,12 +93,14 @@ impl Place {
       }
    }
 
-   /// The wasm decorations drawn here, and whether each goes at the row's end.
-   const fn wasm(self) -> &'static [(Decoration, bool)] {
+   /// The wasm decorations drawn here, and where in the row each goes.
+   const fn wasm(self) -> &'static [(Decoration, Side)] {
       match self {
-         Self::Members => &[(Decoration::MemberName, false)],
-         Self::Headers => &[(Decoration::AuthorName, false)],
-         Self::Channels => &[(Decoration::ChannelStart, false), (Decoration::ChannelEnd, true)],
+         Self::Members => &[(Decoration::MemberName, Side::Start)],
+         Self::Headers => &[(Decoration::AuthorName, Side::Start)],
+         Self::Channels => {
+            &[(Decoration::ChannelStart, Side::Start), (Decoration::ChannelEnd, Side::End)]
+         },
       }
    }
 
@@ -108,6 +111,7 @@ impl Place {
          Decoration::AuthorName => Some(Self::Headers),
          Decoration::ChannelStart | Decoration::ChannelEnd => Some(Self::Channels),
          Decoration::MessageContent
+         | Decoration::MessageContentMarkup
          | Decoration::MessageHeader
          | Decoration::ServerTooltip
          | Decoration::ProfileSection => None,
@@ -254,11 +258,11 @@ impl Decorations {
                            crate::js::ui::render_decorations(&engine, self.place, uid)
                         })
                      };
-                     for &(decoration, end) in self.place.wasm() {
+                     for &(decoration, side) in self.place.wasm() {
                         items.extend(
                            phoenix_runtime::wasm_decorate(decoration, uid)
                               .into_iter()
-                              .map(|rendered| RenderedAccessory::from_wasm(&rendered, end)),
+                              .map(|rendered| RenderedAccessory::from_wasm(&rendered, side)),
                         );
                      }
                      let drawn = !items.is_empty();
@@ -544,6 +548,12 @@ unsafe extern "C" fn dm_child_detour(
    row
 }
 
+/// The box member rows built from nodes give each icon, in px, as the DM row's
+/// GPUI pieces do. The header's 24 px box drew a full-height glyph 18 px tall
+/// next to a 12 px name on 100825; this one draws it level with the name and
+/// Discord's own badges.
+const ICON_SIZE: f32 = gpui::icon_px(gpui::NAME_PIECE_PX);
+
 /// The member row spaces its children 4 px apart and the DM row's name box
 /// does not, so DM decorations add that space themselves.
 const DM_LEAD: f32 = 4.0;
@@ -679,7 +689,7 @@ unsafe extern "C" fn add_name_detour<const SITE: usize>(
       return row;
    }
    match std::panic::catch_unwind(|| MEMBERS.lookup(user_id)) {
-      Ok(Some(drawn)) => crate::headers::append_to_node(row, drawn),
+      Ok(Some(drawn)) => crate::headers::append_to_node(row, drawn, ICON_SIZE),
       _ => row,
    }
 }
@@ -961,6 +971,7 @@ mod arm64 {
                   .flat_map(|item| item.icons)
                   .map(|icon| (icon.path(), icon.color))
                   .collect(),
+               super::ICON_SIZE,
             )
          },
          _ => row,

@@ -7,6 +7,7 @@ use std::{
    ffi::c_void,
    ptr,
    sync::{
+      Arc,
       LazyLock,
       OnceLock,
       RwLock,
@@ -54,11 +55,21 @@ use crate::{
 /// (verified at `0x14a741c1f`: `mov edx, [r12 + 0x34]`).
 const ROW_COLORS_MUTED_DELTA: usize = 0x34;
 
-/// Three arguments before build 2383 and six from it ([`settings::DeleteIds`]).
-/// Passing six to older builds only hands them registers and stack slots they
-/// never read.
-type OptimisticDeleteFn =
-   unsafe extern "C" fn(store: *mut c_void, a1: u64, a2: u64, a3: u64, s0: u64, s1: u64) -> u8;
+/// Three arguments before build 2383, six from it and nine, the return slot
+/// first, from 2.0.100825 ([`settings::DeleteIds`]). Passing nine to older
+/// builds only hands them registers and stack slots they never read, and the
+/// return value goes back whole, a `bool` or the return slot.
+type OptimisticDeleteFn = unsafe extern "C" fn(
+   a0: u64,
+   a1: u64,
+   a2: u64,
+   a3: u64,
+   a4: u64,
+   a5: u64,
+   a6: u64,
+   a7: u64,
+   a8: u64,
+) -> u64;
 
 /// Six arguments up to build 2383, which adds a seventh. Passing it to older
 /// builds only hands them a stack slot they never read.
@@ -97,20 +108,41 @@ pub struct RenderedAccessory {
    /// Discord's own SVG icons with their colors, drawn in place of `text`
    /// where icons can be drawn.
    pub icons:    Vec<gpui::Icon>,
-   /// Drawn at the end of a channel row, from `side: "end"`.
-   pub end:      bool,
+   /// Where in a channel row it draws.
+   pub side:     Side,
+   /// From a `message-header` decorator: drawn after the author's name where
+   /// the message has a header, under its content where it has none.
+   pub header:   bool,
+   /// `text` as Discord markup with the names it shows, drawn in its place
+   /// under a message.
+   pub markup:   Option<Arc<crate::markup::Prepared>>,
+}
+
+/// Where a channel decoration draws in its row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Side {
+   /// Before the channel's name, the default.
+   #[default]
+   Start,
+   /// At the row's left edge, before the channel's type icon, from
+   /// `side: "leading"`.
+   Leading,
+   /// At the row's right end, from `side: "end"`.
+   End,
 }
 
 impl RenderedAccessory {
    /// What a wasm decorator drew, with its icons registered for drawing.
-   pub fn from_wasm(rendered: &Rendered, end: bool) -> Self {
+   pub fn from_wasm(rendered: &Rendered, side: Side) -> Self {
       Self {
          priority: rendered.priority,
          text: rendered.text(),
          color: rendered.color(),
          tint: rendered.tint,
          icons: rendered.icons().take(8).filter_map(icon_of).collect(),
-         end,
+         side,
+         header: false,
+         markup: None,
       }
    }
 
@@ -143,19 +175,33 @@ fn icon_of(glyph: &Glyph) -> Option<gpui::Icon> {
       .map(|svg| crate::icons::register(svg))
       .collect::<Option<std::sync::Arc<[_]>>>()
       .filter(|frames| !frames.is_empty())?;
+   // A wasm glyph's `uri` stays undrawn: nothing here knows the plugin's
+   // permissions to check it against.
    Some(gpui::Icon {
       frames,
       frame_ms: glyph.frame_ms.clamp(16, 10_000),
       color: glyph.color,
+      uri: None,
+      radius: 0,
    })
 }
 
 #[derive(PartialEq, Eq)]
 enum CacheEntry {
-   Pending,
+   /// What the previous render drew, shown until this one settles so a
+   /// re-render never draws the row bare for a frame.
+   Pending(Vec<RenderedAccessory>),
    /// What JS plugins drew, shown while the worker asks wasm decorators.
    Partial(Vec<RenderedAccessory>),
    Ready(Vec<RenderedAccessory>),
+}
+
+impl CacheEntry {
+   fn shown(&self) -> &[RenderedAccessory] {
+      match self {
+         Self::Pending(items) | Self::Partial(items) | Self::Ready(items) => items,
+      }
+   }
 }
 
 static ORIG_RENDER_ROW: OnceLock<RenderRowFn> = OnceLock::new();
@@ -202,6 +248,7 @@ fn wasm_active() -> bool {
    phoenix_runtime::wasm_decorates(Decoration::MessageContent)
       || phoenix_runtime::wasm_decorates(Decoration::MessageHeader)
       || phoenix_runtime::wasm::cards::active()
+      || phoenix_runtime::wasm_decorates(Decoration::MessageContentMarkup)
 }
 
 /// What wasm message cards drew per message, asked by the worker beside the
@@ -227,16 +274,30 @@ pub fn invalidate_card(message_id: Option<u64>) {
 /// Forgets what was drawn for `message_id`, or for every message, so wasm
 /// decorators are asked again.
 pub fn redecorate(message_id: Option<u64>) {
-   if active() {
-      ensure_worker();
-   }
-   if let Ok(mut map) = CACHE.write() {
-      match message_id {
-         Some(id) => map.remove(id),
-         None => map.clear(),
+   let (Some(id), true) = (message_id, active()) else {
+      if let Ok(mut map) = CACHE.write() {
+         match message_id {
+            Some(id) => map.remove(id),
+            None => map.clear(),
+         }
       }
+      redraw();
+      return;
+   };
+   // Wasm decorators only answer on the worker, so dropping the entry drew
+   // the row bare until it did (a one-frame flicker on each redecorate).
+   let queued = CACHE.write().is_ok_and(|mut map| {
+      let Some(shown) = map.get(id).map(|entry| entry.shown().to_vec()) else {
+         return false;
+      };
+      map.insert(id, CacheEntry::Pending(shown));
+      true
+   });
+   if queued {
+      let _ = ensure_worker().send(id);
+   } else {
+      redraw();
    }
-   redraw();
 }
 static CACHE: LazyLock<RwLock<BoundedCache<CacheEntry>>> =
    LazyLock::new(|| RwLock::new(BoundedCache::new(MAX_CACHE_ENTRIES)));
@@ -261,7 +322,8 @@ pub fn clear_cache() {
 /// An explicit update supersedes the previous render and its promises.
 pub fn begin_render(message_id: u64) -> Option<u64> {
    let mut map = CACHE.write().ok()?;
-   map.insert(message_id, CacheEntry::Pending);
+   let shown = map.get(message_id).map_or_else(Vec::new, |entry| entry.shown().to_vec());
+   map.insert(message_id, CacheEntry::Pending(shown));
    map.revision(message_id)
 }
 
@@ -271,7 +333,7 @@ pub fn begin_render(message_id: u64) -> Option<u64> {
 fn publish(message_id: u64, items: Vec<RenderedAccessory>, revision: u64) -> bool {
    let wasm_after = wasm_active();
    let changed = CACHE.write().is_ok_and(|mut map| {
-      if !matches!(map.get(message_id), Some(CacheEntry::Pending)) {
+      if !matches!(map.get(message_id), Some(CacheEntry::Pending(_))) {
          return false;
       }
       let entry = settled(items, wasm_after);
@@ -313,14 +375,14 @@ pub fn add_resolved(
 ) {
    let pending = CACHE
       .read()
-      .is_ok_and(|map| matches!(map.get(message_id), Some(CacheEntry::Pending)));
+      .is_ok_and(|map| matches!(map.get(message_id), Some(CacheEntry::Pending(_))));
    let sync = if pending { sync() } else { Vec::new() };
    let wasm_after = pending && wasm_active();
    let changed = CACHE.write().is_ok_and(|mut map| {
       let (mut items, partial) = match map.get(message_id) {
          Some(CacheEntry::Ready(items)) => (items.clone(), false),
          Some(CacheEntry::Partial(items)) => (items.clone(), true),
-         Some(CacheEntry::Pending) => (sync, wasm_after),
+         Some(CacheEntry::Pending(_)) => (sync, wasm_after),
          None => return false,
       };
       items.push(item);
@@ -336,16 +398,17 @@ pub fn add_resolved(
 }
 
 /// Settles a `Pending` or `Partial` entry with what the worker drew, on top
-/// of the JS results a `Partial` holds by now.
+/// of the JS results a `Partial` holds by now. True when what the row shows
+/// changed.
 fn complete(message_id: u64, items: Vec<RenderedAccessory>, revision: u64) -> bool {
    CACHE.write().is_ok_and(|mut map| {
       let items = match map.get(message_id) {
-         Some(CacheEntry::Pending) => items,
+         Some(CacheEntry::Pending(_)) => items,
          Some(CacheEntry::Partial(js)) => js.iter().cloned().chain(items).collect(),
          _ => return false,
       };
       let previous = map.replace_at(message_id, revision, settled(items, false));
-      previous.is_some_and(|old| Some(&old) != map.get(message_id))
+      previous.is_some_and(|old| map.get(message_id).is_some_and(|new| old.shown() != new.shown()))
    })
 }
 
@@ -363,7 +426,7 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
                   }
                   let Some((revision, partial)) = CACHE.read().ok().and_then(|map| {
                      let partial = match map.get(mid)? {
-                        CacheEntry::Pending => false,
+                        CacheEntry::Pending(_) => false,
                         CacheEntry::Partial(_) => true,
                         CacheEntry::Ready(_) => return None,
                      };
@@ -378,14 +441,27 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
                         crate::js::ui::render_accessories(&engine, mid, revision)
                      })
                   };
-                  // Desktop draws header accessories under the content, like JS ones.
                   for decoration in [Decoration::MessageContent, Decoration::MessageHeader] {
-                     items.extend(
-                        phoenix_runtime::wasm_decorate(decoration, mid)
-                           .into_iter()
-                           .map(|rendered| RenderedAccessory::from_wasm(&rendered, false)),
-                     );
+                     items.extend(phoenix_runtime::wasm_decorate(decoration, mid).into_iter().map(
+                        |rendered| {
+                           RenderedAccessory {
+                              header: decoration == Decoration::MessageHeader,
+                              ..RenderedAccessory::from_wasm(&rendered, Side::Start)
+                           }
+                        },
+                     ));
                   }
+                  items.extend(
+                     phoenix_runtime::wasm_decorate(Decoration::MessageContentMarkup, mid)
+                        .into_iter()
+                        .map(|rendered| {
+                           RenderedAccessory {
+                              markup: crate::markup::prepare(&rendered.text(), mid),
+                              ..RenderedAccessory::from_wasm(&rendered, Side::Start)
+                           }
+                        }),
+                  );
+                  any_visible |= complete(mid, items, revision);
                   if phoenix_runtime::wasm::cards::active() {
                      let cards = phoenix_runtime::wasm::cards::render(mid);
                      if !cards.is_empty() {
@@ -398,10 +474,6 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
                         cache.insert(mid, cards);
                      }
                   }
-                  let non_empty = !items.is_empty();
-                  if complete(mid, items, revision) {
-                     any_visible |= non_empty;
-                  }
                }
                if any_visible {
                   redraw();
@@ -413,11 +485,18 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
 }
 
 fn lookup_cached(message_id: u64, render: RenderContext) -> Option<Vec<RenderedAccessory>> {
-   let cached = || match CACHE.read().ok()?.get(message_id)? {
-      CacheEntry::Ready(items) | CacheEntry::Partial(items) if !items.is_empty() => {
-         Some(items.clone())
-      },
-      _ => None,
+   let in_header = crate::headers::has_header(message_id);
+   let cached = || {
+      let items = CACHE
+         .read()
+         .ok()?
+         .get(message_id)?
+         .shown()
+         .iter()
+         .filter(|item| !(in_header && item.header))
+         .cloned()
+         .collect::<Vec<_>>();
+      (!items.is_empty()).then_some(items)
    };
    if CACHE.read().is_ok_and(|map| map.contains_key(message_id)) {
       return cached();
@@ -426,7 +505,7 @@ fn lookup_cached(message_id: u64, render: RenderContext) -> Option<Vec<RenderedA
       if map.contains_key(message_id) {
          return None;
       }
-      map.insert(message_id, CacheEntry::Pending);
+      map.insert(message_id, CacheEntry::Pending(Vec::new()));
       map.revision(message_id)
    })?;
    let Some(items) = render_now(&SLOW, |engine| {
@@ -469,16 +548,21 @@ pub fn render_now<T>(slow: &AtomicBool, render: impl FnOnce(&Engine) -> T) -> Op
 /// workers.
 const INLINE_BUDGET: Duration = Duration::from_millis(2);
 
+/// What `message-header` decorators drew for `message_id`, for its header.
+pub fn header_items(message_id: u64) -> Vec<RenderedAccessory> {
+   match CACHE.read().ok().as_deref().and_then(|map| map.get(message_id)) {
+      Some(CacheEntry::Ready(items) | CacheEntry::Partial(items)) => {
+         items.iter().filter(|item| item.header).cloned().collect()
+      },
+      _ => Vec::new(),
+   }
+}
+
 /// Fast read-only tint lookup for the body and header detours (called inside
 /// `MessageRow::render`). Cache misses are queued right afterward by
 /// `render_row_detour`, which triggers a repaint.
 pub fn cached_tint(message_id: u64) -> Option<u32> {
-   match CACHE.read().ok()?.get(message_id)? {
-      CacheEntry::Ready(items) | CacheEntry::Partial(items) => {
-         items.iter().rev().find_map(|item| item.tint)
-      },
-      CacheEntry::Pending => None,
-   }
+   CACHE.read().ok()?.get(message_id)?.shown().iter().rev().find_map(|item| item.tint)
 }
 
 /// Converts plugin ARGB (`0xAARRGGBB`, with `0x00RRGGBB` treated as opaque)
@@ -809,12 +893,22 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
       .unwrap_or_default();
 
    let tint = items.iter().rev().find_map(|item| item.tint);
-   let lines = items
+   // A message without a header draws its `message-header` pieces as one row,
+   // icons included, under the content.
+   let (header, rest): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| item.header);
+   let header = header.iter().map(RenderedAccessory::piece).collect::<Vec<_>>();
+   let lines = rest
       .into_iter()
       .filter(|item| !item.text.is_empty())
-      .map(|item| (item.text, item.color))
+      .map(|item| {
+         gpui::Line {
+            text:   item.text,
+            color:  item.color,
+            markup: item.markup,
+         }
+      })
       .collect::<Vec<_>>();
-   if lines.is_empty() && tint.is_none() && cards.is_empty() {
+   if lines.is_empty() && header.is_empty() && tint.is_none() && cards.is_empty() {
       return;
    }
 
@@ -824,8 +918,10 @@ fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
             gpui::wrap_with_card(sret, card, render.app, true);
          }
       }
-      if !lines.is_empty() || tint.is_some() {
-         gpui::wrap_with_accessories(sret, &lines, tint);
+      if !lines.is_empty() || !header.is_empty() || tint.is_some() {
+         gpui::with_app(render.app, || {
+            gpui::wrap_with_accessories(sret, &header, message_id, &lines, tint);
+         });
       }
       for (placement, card) in &cards {
          if *placement == phoenix_runtime::CardPlacement::Below {
@@ -871,21 +967,47 @@ pub fn install_optimistic_delete(image: &Image<'static>, ix: &crate::located::La
       },
    };
    for (index, &(func, ids)) in found.iter().take(MAX_DELETES).enumerate() {
+      if let settings::DeleteIds::Args { channel, message, .. } = ids
+         && usize::from(channel.max(message)) >= DELETE_ARGS
+      {
+         log::warn!(
+            "desktop accessories: delete ids past argument {DELETE_ARGS}, skipping one optimistic delete"
+         );
+         continue;
+      }
       // SAFETY: runs from `prepare` before Discord threads execute; each
-      // detour forwards every argument of the store delete, either form.
-      let Some(orig) = (unsafe {
-         crate::hook::<OptimisticDeleteFn>(
-            image,
-            func,
-            DETOURS[index] as *const () as usize,
-            "desktop accessories: optimistic delete hook failed",
-         )
-      }) else {
+      // detour forwards every argument of the store delete, in every form.
+      let Some(orig) = (unsafe { hook_delete(image, func, DETOURS[index], ids) }) else {
          continue;
       };
       let _ = ORIG_OPT_DELETE[index].set((orig, ids));
       log::info!("desktop accessories: hooked same-client optimistic delete @ {func:#x}");
    }
+}
+
+/// Hooks one delete. One returning through `x8` on arm64 goes through sret
+/// thunks that move the slot first and carry all eight argument registers.
+///
+/// # Safety
+///
+/// As for [`crate::hook`], with `func` taking `ids`' arguments.
+unsafe fn hook_delete(
+   image: &Image<'static>,
+   func: usize,
+   detour: OptimisticDeleteFn,
+   ids: settings::DeleteIds,
+) -> Option<OptimisticDeleteFn> {
+   const WHAT: &str = "desktop accessories: optimistic delete hook failed";
+   let detour = detour as *const () as usize;
+   #[cfg(arm64_desktop)]
+   if matches!(ids, settings::DeleteIds::Args { sret: true, .. }) {
+      // SAFETY: forwarded from the caller; the detour takes the slot first.
+      return unsafe { crate::typed(image.hook_sret_entry_full(func, detour), WHAT) };
+   }
+   #[cfg(not(arm64_desktop))]
+   let _ = ids;
+   // SAFETY: forwarded from the caller.
+   unsafe { crate::hook::<OptimisticDeleteFn>(image, func, detour, WHAT) }
 }
 
 /// The client's own message deletes, one detour and original each: the
@@ -900,29 +1022,47 @@ const DETOURS: [OptimisticDeleteFn; MAX_DELETES] = [
    optimistic_delete_detour::<5>,
 ];
 
+/// Integer arguments each detour takes and forwards.
+const DELETE_ARGS: usize = 9;
+
+/// A message id no snowflake reaches, for a delete told to remove nothing.
+static NO_MESSAGE: u64 = u64::MAX;
+
 unsafe extern "C" fn optimistic_delete_detour<const N: usize>(
-   store: *mut c_void,
+   a0: u64,
    a1: u64,
    a2: u64,
    a3: u64,
-   s0: u64,
-   s1: u64,
-) -> u8 {
+   a4: u64,
+   a5: u64,
+   a6: u64,
+   a7: u64,
+   a8: u64,
+) -> u64 {
    let Some(&(orig, ids)) = ORIG_OPT_DELETE[N].get() else {
       return 0;
    };
+   let mut args = [a0, a1, a2, a3, a4, a5, a6, a7, a8];
    let (ch_ptr, msg_ptr) = match ids {
       settings::DeleteIds::Array => {
-         let args = a1 as *const *const u64;
-         if args.is_null() {
+         let ids = a1 as *const *const u64;
+         if ids.is_null() {
             (ptr::null(), ptr::null())
          } else {
-            // SAFETY: `args` points to `[&channel_id, &message_id]` in
+            // SAFETY: `ids` points to `[&channel_id, &message_id]` in
             // `Command::DeleteMessage`.
-            unsafe { (ptr::read(args), ptr::read(args.add(1))) }
+            unsafe { (ptr::read(ids), ptr::read(ids.add(1))) }
          }
       },
-      settings::DeleteIds::Args => (a3 as *const u64, s0 as *const u64),
+      settings::DeleteIds::Args {
+         channel, message, ..
+      } => {
+         (
+            args[usize::from(channel)] as *const u64,
+            args[usize::from(message)] as *const u64,
+         )
+      },
+      settings::DeleteIds::NoMessage => (ptr::null(), ptr::null()),
    };
    if !ch_ptr.is_null() && !msg_ptr.is_null() {
       // SAFETY: both point to the caller's live `u64` ids for this call.
@@ -934,11 +1074,23 @@ unsafe extern "C" fn optimistic_delete_detour<const N: usize>(
          })
          .unwrap_or(false)
       {
-         return 0;
+         let settings::DeleteIds::Args {
+            message,
+            sret: true,
+            ..
+         } = ids
+         else {
+            return 0;
+         };
+         // A delete returning through a slot has to fill it, so it runs on
+         // an id it finds nothing under and returns that it removed nothing.
+         args[usize::from(message)] = ptr::from_ref(&NO_MESSAGE) as u64;
       }
    }
-   // SAFETY: forwards all arguments verbatim to the original optimistic delete.
-   unsafe { orig(store, a1, a2, a3, s0, s1) }
+   let [a0, a1, a2, a3, a4, a5, a6, a7, a8] = args;
+   // SAFETY: forwards every argument word to the original optimistic delete,
+   // the message id swapped only for one it never stored.
+   unsafe { orig(a0, a1, a2, a3, a4, a5, a6, a7, a8) }
 }
 
 /// Hooks state-core's channel insert so messages arriving behind the loaded

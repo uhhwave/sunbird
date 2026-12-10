@@ -1,8 +1,8 @@
 #!/bin/sh
-# Installs or updates Discord Phoenix in a per-user folder and installs Sunbird
-# for it. Lists the build Sunbird recommends (web/discord.json's `distros`)
-# first, then the latest build on each of Discord's channels. Running it again
-# replaces the build in the same folder.
+# Installs or updates Discord Phoenix in a per-user folder (on macOS, its app
+# in ~/Applications) and installs Sunbird for it. Lists the build Sunbird
+# recommends (web/discord.json's `distros`) first, then the latest build on
+# each of Discord's channels. Running it again replaces the build it installed.
 #
 #   curl -fsSL https://assets.sunbird.tools/plugins/install-discord.sh | sh
 #   curl -fsSL https://assets.sunbird.tools/plugins/install-discord.sh | sh -s -- [--no-sunbird] [dir]
@@ -79,7 +79,8 @@ main() {
    case $os in
       # Not under XDG_DATA_HOME, where Discord keeps its data in discord-phoenix.
       linux) dir=$HOME/.local/opt/discord-phoenix ;;
-      macos) dir="$HOME/Applications/Discord Phoenix" ;;
+      # The app itself goes here, like any other.
+      macos) dir="$HOME/Applications" ;;
       windows)
          [ -n "${LOCALAPPDATA:-}" ] || { echo "LOCALAPPDATA isn't set" >&2; exit 1; }
          dir="$(cygpath -u "$LOCALAPPDATA")/Programs/Discord Phoenix"
@@ -102,14 +103,32 @@ main() {
    # Stable's archives from before that have none, so stable then takes main's.
    builds=$site/discord.json
    [ "$channel" = stable ] || builds=$site/$channel/discord.json
-   # Marks folders this script made, the only ones it replaces or removes, with the
-   # version.
+   # Marks what this script installed, the only thing it replaces or removes,
+   # with the version.
    stamp=.install-discord
-   if [ -n "$(ls -A "$dir" 2>/dev/null)" ] && [ ! -s "$dir/$stamp" ]; then
-      echo "$dir has files this script didn't put there, so it won't touch it." >&2
-      exit 1
+   installed_app=
+   legacy=
+   if [ "$os" = macos ]; then
+      # The marker sits beside the app it names, on its second line, the only
+      # app this replaces or removes.
+      installed=$(sed -n 1p "$dir/$stamp" 2>/dev/null || true)
+      installed_app=$(sed -n 2p "$dir/$stamp" 2>/dev/null || true)
+      case $installed_app in
+         */* | .*) installed_app= ;;
+         *.app) ;;
+         *) installed_app= ;;
+      esac
+      # Earlier versions installed into a folder of its own, removed once the
+      # app is in place.
+      [ ! -s "$dir/Discord Phoenix/$stamp" ] || legacy="$dir/Discord Phoenix"
+      [ -n "$installed" ] || [ -z "$legacy" ] || installed=$(cat "$legacy/$stamp")
+   else
+      if [ -n "$(ls -A "$dir" 2>/dev/null)" ] && [ ! -s "$dir/$stamp" ]; then
+         echo "$dir has files this script didn't put there, so it won't touch it." >&2
+         exit 1
+      fi
+      installed=$(cat "$dir/$stamp" 2>/dev/null || true)
    fi
-   installed=$(cat "$dir/$stamp" 2>/dev/null || true)
 
    # What Sunbird's Updater tab leaves beside the folder (scripts/sunbird-linux.sh),
    # removed only when it carries the marker: a staged build would otherwise
@@ -139,9 +158,15 @@ main() {
 
    if [ -n "$uninstall" ]; then
       if [ -n "$installed" ]; then
-         rm -rf "$dir"
+         if [ "$os" = macos ]; then
+            [ -z "$installed_app" ] || rm -rf "${dir:?}/$installed_app"
+            [ -z "$legacy" ] || rm -rf "$legacy"
+            rm -f "$dir/$stamp"
+         else
+            rm -rf "$dir"
+         fi
          clear_staged
-         echo "Removed Discord $installed from $dir"
+         echo "Removed Discord $installed from $dir${installed_app:+/$installed_app}"
       else
          echo "Discord isn't installed in $dir"
       fi
@@ -203,7 +228,7 @@ main() {
    [ -s "$list" ] || { echo "No Discord Phoenix builds found for $os-$arch" >&2; exit 1; }
    if [ -n "$installed" ]; then
       awk -F'|' -v OFS='|' -v v="$installed" '$2 == v { $1 = $1 " [installed]" } 1' "$list" >"$list.new" && mv "$list.new" "$list"
-      echo "Discord $installed is installed in $dir"
+      echo "Discord $installed is installed in $dir${installed_app:+/$installed_app}"
    fi
 
    pick=1
@@ -264,9 +289,11 @@ main() {
 $build
 EOF
 
-   mkdir -p "$(dirname "$dir")"
+   parent=$(dirname "$dir")
+   [ "$os" != macos ] || parent=$dir
+   mkdir -p "$parent"
    # A fresh name, so no file of the user's is overwritten or deleted.
-   package=$(mktemp "$(dirname "$dir")/.install-discord.XXXXXX")
+   package=$(mktemp "$parent/.install-discord.XXXXXX")
    echo "Downloading Discord $version..."
    curl -fL --progress-bar -o "$package" "$url"
    if [ -n "$size" ] && [ "$(wc -c <"$package" | tr -d ' ')" != "$size" ]; then
@@ -279,24 +306,51 @@ EOF
    fi
 
    echo "Unpacking..."
-   unpacked=$(mktemp -d "$(dirname "$dir")/.install-discord.XXXXXX")
+   unpacked=$(mktemp -d "$parent/.install-discord.XXXXXX")
    unbrotli <"$package" | tar -x -C "$unpacked" --strip-components=1 files
-   echo "$version" >"$unpacked/$stamp"
-   [ ! -e "$dir" ] || mv "$dir" "$unpacked.old"
-   mv "$unpacked" "$dir" || { mv "$unpacked.old" "$dir"; exit 1; }
-   clear_staged
-   dir=$(cd "$dir" && pwd)
-   echo "Discord $version is in $dir"
+   if [ "$os" = macos ]; then
+      name=$(cd "$unpacked" && ls -d -- *.app 2>/dev/null | head -n 1)
+      [ -n "$name" ] || { echo "Discord's package has no app in it" >&2; exit 1; }
+      app=$dir/$name
+      if [ -e "$app" ] && [ "$name" != "$installed_app" ]; then
+         echo "$app is already there and this script didn't install it, so it won't replace it." >&2
+         exit 1
+      fi
+      [ ! -e "$app" ] || mv "$app" "$unpacked.old"
+      mv "$unpacked/$name" "$app" || { [ ! -e "$unpacked.old" ] || mv "$unpacked.old" "$app"; exit 1; }
+      # The app another Discord channel's build installed before.
+      [ -z "$installed_app" ] || [ "$installed_app" = "$name" ] || rm -rf "${dir:?}/$installed_app"
+      # A Sunbird set up for the old folder starts the app in it until the
+      # Sunbird step below points it here.
+      if [ -n "$legacy" ] && [ -n "$sunbird" ]; then
+         rm -rf "$legacy"
+      elif [ -n "$legacy" ]; then
+         echo "$legacy stays: Sunbird may still start the app in it. Remove it once nothing does."
+      fi
+      printf '%s\n%s\n' "$version" "$name" >"$dir/$stamp"
+      app=$(cd "$app" && pwd -P)
+      echo "Discord $version is at $app"
+   else
+      if [ "$os" = linux ]; then
+         # Package 2.0.2 renamed the executable. Check the extracted package
+         # before replacing the working installation, including with --no-sunbird.
+         for app in bin/discord-phoenix bin/DiscordDevelopment ''; do
+            [ -f "$unpacked/$app" ] && [ -x "$unpacked/$app" ] && break
+         done
+         [ -n "$app" ] || { echo "The downloaded package has no runnable Discord executable" >&2; exit 1; }
+      fi
+      echo "$version" >"$unpacked/$stamp"
+      [ ! -e "$dir" ] || mv "$dir" "$unpacked.old"
+      mv "$unpacked" "$dir" || { mv "$unpacked.old" "$dir"; exit 1; }
+      clear_staged
+      dir=$(cd "$dir" && pwd)
+      echo "Discord $version is in $dir"
+   fi
    [ -n "$sunbird" ] || exit 0
 
    case $os in
-      linux)
-         # Package 2.0.2 renamed the executable.
-         for app in "$dir/bin/discord-phoenix" "$dir/bin/DiscordDevelopment" ''; do
-            [ -f "$app" ] && break
-         done
-         ;;
-      macos) app=$(ls -d "$dir"/*.app 2>/dev/null | head -n 1) ;;
+      linux) app=$dir/$app ;;
+      macos) ;;
       windows)
          echo "On Windows, install Sunbird with its launcher from $site instead."
          exit 0

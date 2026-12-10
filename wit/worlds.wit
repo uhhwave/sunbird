@@ -73,10 +73,14 @@ world plugin {
    export menu-handler;
    export commands-handler;
    export arguments-handler;
+   export suggestions-handler;
+   export invocations-handler;
+   export option-suggestions-handler;
    export gateway-handler;
    export rewrite-handler;
    export discord-handler;
    export discord-write-handler;
    export messages-handler;
    export gif-handler;
+   export account-handler;
 }

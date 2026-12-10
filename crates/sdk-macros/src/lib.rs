@@ -501,6 +501,25 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "account-handler",
+         grant:   None,
+         methods: &["account_switched"],
+         items:   quote! {
+            /// Another signed-in account came to the front, `user`. Desktop
+            /// keeps every account connected, so a switch sends no READY. By
+            /// now `current_user` names `user` and Discord requests go out as
+            /// it.
+            async fn account_switched(_user: u64) {}
+         },
+         forward: quote! {
+            impl #handlers::account_handler::Guest for SunbirdExports {
+               async fn switched(user: u64) {
+                  <#ty as Plugin>::account_switched(user).await;
+               }
+            }
+         },
+      },
+      Handler {
          export:  "commands-handler",
          grant:   None,
          methods: &["command"],
@@ -555,6 +574,111 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
                      return #imports::commands::Outcome::None;
                   };
                   <#ty as Plugin>::command_with(tag, arguments, place).await
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "suggestions-handler",
+         grant:   None,
+         methods: &["suggestions"],
+         items:   quote! {
+            /// Values for a parameter marked with `Command::suggest`, while
+            /// `typed` is in it and the other parameters hold `arguments`.
+            /// Discord lists the first 25.
+            async fn suggestions(
+               _tag: Tag,
+               _parameter: String,
+               _typed: String,
+               _arguments: Vec<#imports::commands::Argument>,
+               _place: #imports::types::Place,
+            ) -> Vec<#imports::commands::Suggestion> {
+               Vec::new()
+            }
+         },
+         forward: quote! {
+            impl #handlers::suggestions_handler::Guest for SunbirdExports {
+               async fn suggest(
+                  tag: u32,
+                  parameter: String,
+                  typed: String,
+                  arguments: Vec<#imports::commands::Argument>,
+                  place: #imports::types::Place,
+               ) -> Vec<#imports::commands::Suggestion> {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return Vec::new();
+                  };
+                  <#ty as Plugin>::suggestions(tag, parameter, typed, arguments, place).await
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "invocations-handler",
+         grant:   None,
+         methods: &["invoked"],
+         items:   quote! {
+            /// A command registered with `commands::declare_command`, run
+            /// with its subcommand's path and its options' values, and one
+            /// registered with `commands::declare` when `command_with` is
+            /// missing. Without it such a command reaches `command_with`, or
+            /// else `command` with the path and values as one line.
+            async fn invoked(
+               _tag: Tag,
+               _invocation: #imports::commands::Invocation,
+               _place: #imports::types::Place,
+            ) -> #imports::commands::Outcome {
+               #imports::commands::Outcome::None
+            }
+         },
+         forward: quote! {
+            impl #handlers::invocations_handler::Guest for SunbirdExports {
+               async fn run(
+                  tag: u32,
+                  invocation: #imports::commands::Invocation,
+                  place: #imports::types::Place,
+               ) -> #imports::commands::Outcome {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return #imports::commands::Outcome::None;
+                  };
+                  <#ty as Plugin>::invoked(tag, invocation, place).await
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "option-suggestions-handler",
+         grant:   None,
+         methods: &["option_suggestions"],
+         items:   quote! {
+            /// Values for an option marked `autocomplete` while `typed` is in
+            /// it. `invocation` holds the subcommand's path and the other
+            /// options' values. The host prefers it to `suggestions`, and
+            /// Discord lists the first 25.
+            async fn option_suggestions(
+               _tag: Tag,
+               _invocation: #imports::commands::Invocation,
+               _option: String,
+               _typed: String,
+               _place: #imports::types::Place,
+            ) -> Vec<#imports::commands::Suggestion> {
+               Vec::new()
+            }
+         },
+         forward: quote! {
+            impl #handlers::option_suggestions_handler::Guest for SunbirdExports {
+               async fn suggest(
+                  tag: u32,
+                  invocation: #imports::commands::Invocation,
+                  option_name: String,
+                  typed: String,
+                  place: #imports::types::Place,
+               ) -> Vec<#imports::commands::Suggestion> {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return Vec::new();
+                  };
+                  <#ty as Plugin>::option_suggestions(tag, invocation, option_name, typed, place)
+                     .await
                }
             }
          },
@@ -870,6 +994,26 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
 
       #json_traits
       #named_endpoints
+
+      /// An optional text option without choices, bounds or suggestions, to
+      /// fill in with `..Default::default()`.
+      impl Default for #imports::commands::CommandOption {
+         fn default() -> Self {
+            Self {
+               name: String::new(),
+               description: String::new(),
+               kind: #imports::commands::OptionKind::Text,
+               required: false,
+               choices: Vec::new(),
+               min_value: None,
+               max_value: None,
+               min_length: None,
+               max_length: None,
+               channel_types: Vec::new(),
+               autocomplete: false,
+            }
+         }
+      }
 
       #[unsafe(link_section = "sunbird:manifest")]
       #[used]

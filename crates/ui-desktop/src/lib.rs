@@ -380,6 +380,12 @@ impl Pick {
       label:      "Themes",
       extensions: &["css", "json"],
    };
+   /// Any file, for a plugin command that takes one.
+   pub const ANY: Self = Self {
+      title:      "Choose a File for the Command",
+      label:      "All Files",
+      extensions: &[],
+   };
 
    /// `*.js`-style patterns for the extensions.
    #[cfg_attr(
@@ -390,6 +396,9 @@ impl Pick {
       )
    )]
    fn patterns(&self) -> Vec<String> {
+      if self.extensions.is_empty() {
+         return vec!["*".to_owned()];
+      }
       self.extensions.iter().map(|ext| format!("*.{ext}")).collect()
    }
 }

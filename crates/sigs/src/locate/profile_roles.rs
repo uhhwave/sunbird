@@ -39,7 +39,9 @@ const NEAR: usize = 6;
 /// patch always takes.
 pub fn expand_roles(ix: &Index<'_>) -> Found<[CodePatch; 2]> {
    let func = ix.literal(b"Collapse Roles").one("profile roles")?;
-   let steps = func.steps();
+   // macOS 2.0.100825 saves registers and probes the stack through outlined
+   // stubs, which a plain call would clobber the first argument across.
+   let steps = func.flat_steps();
    let bases = arg_bases(ix, &steps);
    let reads = steps
       .iter()

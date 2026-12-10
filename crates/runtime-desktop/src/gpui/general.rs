@@ -204,7 +204,10 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
    card = b.push_div(b.push_div(card, b.divider()), channel_row(b));
    #[cfg(any(windows, target_os = "linux"))]
    {
-      card = b.push_div(b.push_div(card, b.divider()), discord_row(b));
+      // A switch to prerelease shows its download under the switch.
+      if !matches!(crate::channel_gate::gate(), crate::channel_gate::Gate::Staging(_)) {
+         card = b.push_div(b.push_div(card, b.divider()), discord_row(b));
+      }
       if crate::config::load().developer_mode {
          card = b.push_div(b.push_div(card, b.divider()), discord_manifest_row(b));
       }

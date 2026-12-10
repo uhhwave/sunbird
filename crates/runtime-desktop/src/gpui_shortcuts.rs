@@ -118,12 +118,27 @@ unsafe fn detour(window: *mut c_void, event: *mut u8, app: *mut c_void) -> (bool
       };
       let bare = !ctrl && alt == 0 && shift == 0 && !extra_modifier;
       // SAFETY: the key string owns len live bytes until the event is dropped.
-      if bare && len == 5 && !ptr.is_null() && unsafe { std::slice::from_raw_parts(ptr, len) } == b"enter"
-         && crate::modal::submit_on_enter(app)
-      {
+      let enter =
+         len == 5 && !ptr.is_null() && unsafe { std::slice::from_raw_parts(ptr, len) } == b"enter";
+      if bare && enter && crate::modal::submit_on_enter(app) {
          // SAFETY: this call takes ownership of the same input the original would drop.
          unsafe { (DROP_EVENT.wait())(event) };
          return (false, true);
+      }
+      // SAFETY: the dispatcher's live window.
+      if enter
+         && (bare || (ctrl && alt == 0 && shift == 0 && !extra_modifier))
+         && unsafe { crate::ctrl_enter::swaps(window) }
+      {
+         let (at, value) = match (bare, cfg!(target_os = "macos")) {
+            (true, _) => (layout.shift, 1),
+            (false, true) => (layout.platform, 0),
+            (false, false) => (layout.control, 0),
+         };
+         // SAFETY: a modifier byte of the key-down this call owns.
+         unsafe { event.add(at).write(value) };
+         // SAFETY: forwards the host's live window, owned event, and app.
+         return unsafe { original(window, event, app) };
       }
       if (ctrl || alt == 1) && !extra_modifier && !alt_gr()
          && (1..=32).contains(&len) && !ptr.is_null()

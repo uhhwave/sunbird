@@ -71,6 +71,11 @@ pub struct ManaTheme {
    /// Post-`set_global` sync helper (`fn(&mut gpui::App)`) that rebuilds
    /// Discord's GPUI component `Theme` global from the installed `ManaTheme`.
    pub sync_theme:    usize,
+   /// `fn(index: usize, theme: ManaTheme, cx: &mut App)`, storing a window's
+   /// own theme in that pool. Discord's theme setters call it instead of
+   /// `set_global` while the window drawing has a slot, which on Windows the
+   /// main window has from its first frame.
+   pub pool_set:      Option<usize>,
    /// `core::ptr::drop_in_place::<ManaTheme>` from the `dyn Any` vtable.
    pub drop_in_place: usize,
    /// `size_of::<ManaTheme>()` read from the `dyn Any` vtable.
@@ -121,12 +126,14 @@ fn from_global(ix: &Index<'_>, global: Func<'_>, readers: &[usize]) -> Found<Man
    let get_mut = locate_get_mut(ix)?;
    let colors_size = decode_colors_size(ix, get_mut)?;
    let (theme_ref, colors_ref, pre_filter) = decode_drop_layout(ix, drop_in_place, size)?;
-   let (base_theme, arc_theme_colors, arc_colors_data, gradient_tag, gradient_none) =
+   let ((base_theme, arc_theme_colors, arc_colors_data, gradient_tag, gradient_none), eqs) =
       decode_eq_layout(ix, global, size)?;
+   let pool_set = locate_pool_set(ix, set_global, sync_pool, &eqs).ok();
    Ok(ManaTheme {
       set_global,
       sync_pool,
       sync_theme,
+      pool_set,
       drop_in_place,
       size,
       get_mut,
@@ -648,6 +655,33 @@ fn locate_sync_pool(
    one("ManaTheme sync_pool", &candidates)
 }
 
+/// Locates the window pool's setter: of the callees of `set_global`'s callers
+/// that also sync the pool, the one besides `sync_pool` that compares themes
+/// with `ManaTheme::eq` (`eqs`), which it does to skip storing an unchanged
+/// theme.
+fn locate_pool_set(
+   ix: &Index<'_>,
+   set_global: usize,
+   sync_pool: usize,
+   eqs: &[usize],
+) -> Found<usize> {
+   let func = ix.func(set_global)?;
+   let mut callees = Vec::new();
+   for caller in func.callers() {
+      let calls = caller.calls();
+      if calls.contains(&sync_pool) {
+         callees.extend(calls.into_iter().filter(|&callee| callee != sync_pool));
+      }
+   }
+   callees.sort_unstable();
+   callees.dedup();
+   callees.retain(|&callee| {
+      ix.func(callee)
+         .is_ok_and(|cf| cf.calls().iter().any(|call| eqs.contains(call)))
+   });
+   one("ManaTheme pool_set", &callees)
+}
+
 /// Decodes `(arc_colors_data, arc_theme_colors)` from the tag-2 / tag-1 branch
 /// inside `PartialEq::eq::<ManaTheme>`.
 fn find_arc_offsets(steps: &[crate::index::Step]) -> Option<(usize, usize)> {
@@ -786,13 +820,16 @@ fn find_gradient_tag(
    })
 }
 
-/// Decodes `(base_theme, arc_theme_colors, arc_colors_data, gradient_tag, gradient_none)`
-/// from `PartialEq::eq::<ManaTheme>`, called by GPUI's `ManaTheme` global observers.
+/// `(base_theme, arc_theme_colors, arc_colors_data, gradient_tag, gradient_none)`.
+type EqLayout = (usize, usize, usize, usize, u8);
+
+/// Decodes the [`EqLayout`] from `PartialEq::eq::<ManaTheme>`, called by
+/// GPUI's `ManaTheme` global observers, with every function it decodes from.
 fn decode_eq_layout(
    ix: &Index<'_>,
    global: Func<'_>,
    size: usize,
-) -> Found<(usize, usize, usize, usize, u8)> {
+) -> Found<(EqLayout, Vec<usize>)> {
    let arg0 = ix
       .isa
       .arg(0)
@@ -848,17 +885,25 @@ fn decode_eq_layout(
          continue;
       };
       decoded.push((
-         base_theme,
-         arc_theme_colors,
-         arc_colors_data,
-         gradient_tag,
-         gradient_none,
+         (
+            base_theme,
+            arc_theme_colors,
+            arc_colors_data,
+            gradient_tag,
+            gradient_none,
+         ),
+         callee,
       ));
    }
 
-   decoded.sort_unstable();
-   decoded.dedup();
-   one("ManaTheme::eq layout", &decoded)
+   let eqs = decoded.iter().map(|&(_, eq)| eq).collect();
+   let mut layouts = decoded
+      .into_iter()
+      .map(|(layout, _)| layout)
+      .collect::<Vec<_>>();
+   layouts.sort_unstable();
+   layouts.dedup();
+   Ok((one("ManaTheme::eq layout", &layouts)?, eqs))
 }
 
 /// Renderer draw entrypoint and `Scene::quads` `Vec` offset for cross-platform

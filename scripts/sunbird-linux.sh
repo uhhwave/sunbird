@@ -23,12 +23,16 @@ set -eu
 site=${SUNBIRD_SITE:-https://assets.sunbird.tools}
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 home=$data/sunbird
+terminal_entry=$HOME/.local/bin/sunbird
 # Discord rewrites this entry on every start while it has X-Discord-AppImage.
 entry=$data/applications/com.discord.libdiscord.desktop
 old_entry=$data/applications/sunbird.desktop
 gate_entry=$data/applications/sunbird-gate-only.desktop
 
 if [ "${1:-}" = --uninstall ]; then
+   if [ -L "$terminal_entry" ] && [ "$(readlink "$terminal_entry")" = "$home/sunbird" ]; then
+      rm -f "$terminal_entry"
+   fi
    # The login entry Sunbird's settings add (`crates/ui-desktop/src/linux.rs`).
    rm -rf "$home" "$entry" "$old_entry" "$gate_entry" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/sunbird.desktop"
    echo "Sunbird is uninstalled. Discord itself was not changed."
@@ -91,20 +95,82 @@ if [ -n "$discord" ] && [ ! -f "$discord" ]; then
    exit 1
 fi
 if [ -z "$discord" ]; then
-   # Package 2.0.2 renamed the executable.
-   discord=$({ command -v discord-phoenix || command -v DiscordDevelopment || true; } 2>/dev/null)
-fi
-if [ -z "$discord" ]; then
-   # The newest AppImage wins when an older download is still around.
-   discord=$(ls -t "$PWD"/*[Dd]iscord*.AppImage "$HOME"/Applications/*[Dd]iscord*.AppImage \
-      "$HOME"/AppImages/*[Dd]iscord*.AppImage "$HOME"/Downloads/*[Dd]iscord*.AppImage \
-      "$HOME"/Desktop/*[Dd]iscord*.AppImage \
-      2>/dev/null | head -n 1 || true)
+   # The official launcher installs Phoenix next to its other builds in the
+   # channel's config folder, even when the launcher itself is in /usr/bin.
+   opt=$HOME/.local/opt/discord-phoenix/bin
+   found=$(
+      {
+         command -v discord-phoenix || true
+         command -v DiscordDevelopment || true
+         ls "$opt/discord-phoenix" "$opt/DiscordDevelopment" || true
+         ls -t "$PWD"/*[Dd]iscord*.AppImage "$HOME"/Applications/*[Dd]iscord*.AppImage \
+            "$HOME"/AppImages/*[Dd]iscord*.AppImage "$HOME"/Downloads/*[Dd]iscord*.AppImage \
+            "$HOME"/Desktop/*[Dd]iscord*.AppImage || true
+         for root in "${DISCORD_USER_DATA_DIR:-}" "${XDG_CONFIG_HOME:-}" "$HOME/.config"; do
+            [ -n "$root" ] || continue
+            for channel_dir in discord discordcanary discordptb discorddevelopment; do
+               for build in "$root/$channel_dir"/phoenix-[0-9]*.[0-9]*.[0-9]*; do
+                  case ${build##*/phoenix-} in *[!0-9.]* | *.*.*.*) continue ;; esac
+                  for exe in bin/discord-phoenix bin/DiscordDevelopment \
+                     Discord DiscordCanary DiscordPTB DiscordDevelopment; do
+                     [ -f "$build/$exe" ] && [ -x "$build/$exe" ] || continue
+                     printf '%s\n' "$build/$exe"
+                     break
+                  done
+               done
+            done
+         done
+      } 2>/dev/null | while IFS= read -r path; do
+         [ ! -f "$path" ] || realpath "$path"
+      done | awk '!seen[$0]++'
+   )
+   count=$(printf '%s' "$found" | grep -c '' || true)
+   pick=1
+   # stdin is this script under `curl | sh`, so keys come from the terminal,
+   # as in install-discord.sh's menu. Without one, the first is taken.
+   if [ "$count" -gt 1 ] && true 2>/dev/null 3<>/dev/tty; then
+      exec 3<>/dev/tty
+      echo "Found $count Discord Phoenix installs (arrows to move, Enter to use one):"
+      tty_mode=$(stty -g <&3)
+      # Keys typed meanwhile are dropped instead of landing on the prompt.
+      restore() {
+         stty min 0 time 0 <&3
+         dd bs=4096 count=1 <&3 >/dev/null 2>&1
+         stty "$tty_mode" <&3
+         printf '\033[?25h' >&3
+      }
+      trap restore EXIT
+      trap 'exit 130' INT TERM
+      stty -icanon -echo min 1 <&3
+      esc=$(printf '\033')
+      printf '\033[?25l' >&3
+      while :; do
+         printf '%s\n' "$found" | awk -v c="$pick" '{
+            printf (NR == c ? "\033[1;36m> %s\033[0m" : "  %s"), $0; printf "\033[K\n"
+         }' >&3
+         key=$(dd bs=1 count=1 <&3 2>/dev/null)
+         case $key in
+            "$esc") key=$(dd bs=1 count=2 <&3 2>/dev/null) ;;
+         esac
+         case $key in
+            '') break ;;
+            '[A' | OA | k) [ "$pick" -gt 1 ] && pick=$((pick - 1)) || : ;;
+            '[B' | OB | j) [ "$pick" -lt "$count" ] && pick=$((pick + 1)) || : ;;
+            q) exit 1 ;;
+         esac
+         printf '\033[%dA' "$count" >&3
+      done
+      restore
+      trap - EXIT INT TERM
+      exec 3<&-
+   fi
+   discord=$(printf '%s\n' "$found" | sed -n "${pick}p")
 fi
 if [ -z "$discord" ]; then
    cat >&2 <<EOF
 Couldn't find Discord Phoenix. Looked for discord-phoenix and DiscordDevelopment
-on PATH and for a Discord AppImage in $PWD, ~/Applications, ~/AppImages,
+on PATH and in ~/.local/opt/discord-phoenix, for in-app installs in Discord's
+config folders, and for a Discord AppImage in $PWD, ~/Applications, ~/AppImages,
 ~/Downloads and ~/Desktop.
 
 Download Discord Phoenix's AppImage, then run this again with its path:
@@ -182,6 +248,27 @@ mapped() {
          if ((entry && depth == 1) || depth <= 0) exit
       }
       END { if (release != "" && version != "" && crc != "") print release, version, crc }'
+}
+# The Discord build discord.json on stdin pins for platform \$1, read the same
+# way from its pretty-printed distros (web/discord.json), skipping previous.
+pinned() {
+   awk -v key="\"\$1\":" '
+      { line = \$0; gsub(/[ \t\r]/, "", line) }
+      !map { if (line == "\"distros\":{") { map = 1; depth = 1 }; next }
+      {
+         if (depth == 1 && index(line, key) == 1) entry = 1
+         if (entry && depth == 2 && index(line, "\"version\":\"") == 1) { pin = substr(line, 12); sub(/".*/, "", pin); print pin; exit }
+         depth += gsub(/[{]/, "", line) - gsub(/[}]/, "", line)
+         if ((entry && depth == 1) || depth <= 0) exit
+      }'
+}
+# Whether Discord build \$1 is older than \$2, both dotted numbers.
+older() {
+   awk -v a="\$1" -v b="\$2" 'BEGIN {
+      n = split(a, x, "."); m = split(b, y, ".")
+      for (i = 1; i <= n || i <= m; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 < y[i] + 0)
+      exit 1
+   }'
 }
 # Sunbird's settings write this into the runtime's home; a loader that is
 # already here is kept when they turn updates off. --update always checks.
@@ -273,6 +360,23 @@ case \$old in
       esac
       ;;
 esac
+# A Discord older than the channel's pin keeps the loader it has until
+# Sunbird's Updater tab stages that pin, so the start that swaps it in brings
+# the new loader too. Only a loader marked as downloading the pin by itself
+# (runtime-desktop/src/discord_update.rs) is kept, since an older one asks
+# only once, and only a folder install-discord.sh made can be staged.
+# Offline the newest loader comes as before.
+if [ "\$from" = "\$base/plugins/\$loader" ] && [ -n "\$version" ] && [ -n "\$build" ] &&
+   [ "\$have" = "\$channel" ] && grep -qaF 'sunbird-fetches-discord;' "\$home/libphoenix.so" 2>/dev/null &&
+   [ "\$root" != "\$discord" ] && [ -f "\$root/.install-discord" ] &&
+   [ "\$version" != "\$(cat "\$home/version" 2>/dev/null)" ]; then
+   pin=\$(fetch --max-time 5 "\$base/discord.json" | pinned "\$platform")
+   case \$pin in *[!0-9.]* | .* | *.) pin= ;; esac
+   if [ -n "\$pin" ] && older "\$build" "\$pin"; then
+      echo "Keeping Sunbird \$(cat "\$home/version") until Discord \$pin is downloaded." >&2
+      version=
+   fi
+fi
 if [ -n "\$version" ] && [ "\$version" != "\$(cat "\$home/version" 2>/dev/null)" ]; then
    # A captive portal's page would otherwise replace the loader, and ld.so
    # skips a preload it can't map, starting Discord without Sunbird.
@@ -348,6 +452,17 @@ else
 fi
 chmod +x "$home/sunbird.new"
 mv -f "$home/sunbird.new" "$home/sunbird"
+
+# Expose the installed launcher on desktop-less systems without replacing a
+# command that a package or the user already put there.
+if [ ! -e "$terminal_entry" ] && [ ! -L "$terminal_entry" ]; then
+   mkdir -p "${terminal_entry%/*}" && ln -sT "$home/sunbird" "$terminal_entry" || true
+fi
+if [ -L "$terminal_entry" ] && [ "$(readlink "$terminal_entry")" = "$home/sunbird" ]; then
+   echo "Terminal launcher: $terminal_entry"
+else
+   echo "Terminal launcher: $home/sunbird"
+fi
 # The launcher compares this with the site's installer to know when to
 # replace itself. A piped install has no file to hash, so its first start
 # fetches the installer once.

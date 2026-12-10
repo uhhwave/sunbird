@@ -40,6 +40,7 @@ use phoenix_sigs::{
 
 use crate::permissions::Permissions;
 
+pub mod account;
 pub mod arguments;
 mod atomic_file;
 pub mod console;
@@ -53,6 +54,7 @@ pub mod installer;
 pub mod js;
 pub mod local;
 pub mod located;
+pub mod markup;
 pub mod native;
 pub mod permissions;
 mod platform;
@@ -78,6 +80,8 @@ pub use platform::{
    CommandRefusal,
    Completion,
    Decoration,
+   DialogSize,
+   DialogSpec,
    Face,
    Gesture,
    Glyph,
@@ -92,6 +96,7 @@ pub use platform::{
    Notice,
    PageEvent,
    PageKind,
+   PageControl,
    PageNode,
    PageSpec,
    PanelButtonSpec,
@@ -102,7 +107,9 @@ pub use platform::{
    Platform,
    ProgressSpec,
    Rendered,
+   SelectEntry,
    ShortcutSpec,
+   SliderMark,
    Space,
    TapModifiers,
    TextStyle,

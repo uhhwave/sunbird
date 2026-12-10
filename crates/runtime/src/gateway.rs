@@ -20,6 +20,10 @@ use std::{
          Ordering,
       },
    },
+   time::{
+      Duration,
+      Instant,
+   },
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::{
@@ -119,8 +123,21 @@ pub fn call_handler_through(handler: usize, trampoline: usize) {
 /// Events plugins fed Phoenix from outside a hook. They run on the store
 /// thread ahead of the next event Phoenix handles, since only a handler call
 /// carries the store.
-static QUEUE: Mutex<Vec<(EventId, String)>> = Mutex::new(Vec::new());
+static QUEUE: Mutex<Vec<Queued>> = Mutex::new(Vec::new());
 static QUEUED: AtomicBool = AtomicBool::new(false);
+/// How long a queued event waits for each signed-in account's store. Desktop
+/// keeps one store and one gateway per account, and nothing here tells which
+/// account an event was meant for, so every store that handles an event in
+/// that time gets it once, and stores without its channel or message ignore it.
+const QUEUE_TTL: Duration = Duration::from_secs(60);
+
+struct Queued {
+   event: EventId,
+   data:  String,
+   at:    Instant,
+   /// The stores it already ran on.
+   done:  Vec<usize>,
+}
 
 // identify (2) and resume (6) carry session creds, never expose them to plugins
 pub const BLOCKED_SEND_OPS: [u32; 2] = [2, 6];
@@ -429,18 +446,37 @@ pub fn listened(event: EventId) -> bool {
 }
 
 /// Runs `data` through Phoenix's own handler for `event` ahead of the next
-/// event Phoenix handles.
+/// event Phoenix handles, once in each signed-in account's store.
 pub fn enqueue(event: EventId, data: String) {
    QUEUE
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .push((event, data));
+      .push(Queued {
+         event,
+         data,
+         at: Instant::now(),
+         done: Vec::new(),
+      });
    QUEUED.store(true, Ordering::Release);
 }
 
+/// Runs what `store` has not had yet of the queue.
 fn flush(gateway: &Gateway, store: *mut c_void, ctx: *mut c_void, rest: [u64; REST_WORDS]) {
-   let queued = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(PoisonError::into_inner));
-   for (event, data) in queued {
+   let due = {
+      let mut queue = QUEUE.lock().unwrap_or_else(PoisonError::into_inner);
+      queue.retain(|queued| queued.at.elapsed() < QUEUE_TTL);
+      // Under the lock, so an enqueue racing this always leaves it set.
+      QUEUED.store(!queue.is_empty(), Ordering::Release);
+      queue
+         .iter_mut()
+         .filter(|queued| !queued.done.contains(&store.addr()))
+         .map(|queued| {
+            queued.done.push(store.addr());
+            (queued.event, queued.data.clone())
+         })
+         .collect::<Vec<_>>()
+   };
+   for (event, data) in due {
       let name = &gateway.registry.entry(event).name;
       let synthetic = GatewayEvent {
          name: RawStr {
@@ -621,7 +657,7 @@ unsafe fn run_detour(
    if let Some(platform) = crate::platform() {
       platform.gateway(store);
    }
-   if QUEUED.swap(false, Ordering::AcqRel) {
+   if QUEUED.load(Ordering::Acquire) {
       flush(gateway, store, ctx, event.rest);
    }
    // SAFETY: name is a borrowed string that outlives the call.

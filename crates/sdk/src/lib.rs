@@ -111,6 +111,8 @@ names! {
       /// opens the profile popout, which fetches it. Mobile fetches it and
       /// hands it to response hooks, so the mention can redraw.
       OpenUnloadedUsers = "open-unloaded-users",
+      /// Every reaction you add is a super reaction. Desktop only.
+      SuperReactions = "super-reactions",
       NoHaptics = "no-haptics",
       SpotifyKeepPlayingInVoice = "spotify-keep-playing-in-voice",
       SpotifyKeepActivityWhenIdle = "spotify-keep-activity-when-idle",
@@ -119,9 +121,18 @@ names! {
       /// Wheel scrolling in the message and DM lists goes as far per line as in Settings,
       /// following Discord's zoom. Linux only.
       WheelLineHeight = "wheel-line-height",
+      /// The compositor draws the window's titlebar and frame, and Discord drops its own window
+      /// buttons. Applies to windows opened after it is taken, so from the next start. Linux only.
+      NativeTitlebar = "native-titlebar",
       /// New and deleted messages appear and disappear without fading.
       /// x86-64 only.
       NoAnimationMessageFade = "no-animation-message-fade",
+      /// In a message box Enter starts a new line and Ctrl+Enter (Command+Enter on macOS)
+      /// sends. x86-64 and macOS.
+      CtrlEnterSend = "ctrl-enter-send",
+      /// A GIF chosen in the picker goes into the message box as its link instead of being
+      /// sent. Desktop.
+      GifPaste = "gif-paste",
    }
 }
 
@@ -198,7 +209,13 @@ macro_rules! command_options {
                description: $description.to_owned(),
                kind:        $crate::option_kind!($kind),
                required:    $crate::option_required!($($required)?),
-               choices:     ::std::vec![ $($($choice.to_owned()),*)? ],
+               choices:     ::std::vec![ $($(
+                  sunbird::plugin::commands::Choice {
+                     name:  $choice.to_owned(),
+                     value: sunbird::plugin::commands::ChoiceValue::Text($choice.to_owned()),
+                  }
+               ),*)? ],
+               ..::core::default::Default::default()
             }
          ),*
       ]
@@ -242,6 +259,8 @@ names! {
       Badges = "badges",
       /// `/users/@me/relationships`
       Relationships = "relationships",
+      /// `/channels/{channel}/messages/{message}/reactions/{emoji}/@me`
+      Reaction = "reaction",
    }
 }
 
@@ -263,6 +282,11 @@ names! {
    Decoration {
       /// A line under a message's content. The id is the message's.
       MessageContent = "message-content",
+      /// A line under a message's content, its text taken as Discord markup (mentions,
+      /// emojis, timestamps and markdown) in the message's server and channel. Desktop draws it
+      /// like a message, and phones as plain text with names. Hosts from before it refuse it as
+      /// `not-found-in-this-build`.
+      MessageContentMarkup = "message-content-markup",
       /// After a message's timestamp, on phones. Desktop draws it under the content.
       MessageHeader = "message-header",
       /// After a name in the member and DM lists. The id is the user's.

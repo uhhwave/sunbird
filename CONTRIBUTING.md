@@ -40,9 +40,9 @@ To try prereleases, turn on Prerelease Channel in Sunbird's Updater tab on deskt
 
 ## CI
 
-Gerrit pushes each change's current patchset to this repository as `review/<change>/<patchset>`, where `ci.yml` runs with read access and no secrets, and votes Verified once `Required Checks` finishes. The Checks tab on the change links each run.
+circus (https://ci.amaanq.com) builds the flake's `checks` on Linux and macOS for each change's current patchset and votes Verified. The Checks tab on the change shows each check with its log, and a change imported from a GitHub PR also reports to the PR as the `circus` status.
 
-CI runs on its own for patchsets that a `ci-trusted` member uploads. For anyone else, it starts after a `ci-trusted` member gives the current patchset Code-Review +1, and a new patchset with different code needs that +1 again. A patchset from outside `ci-trusted` that touches `.github/` does not run at all, because it could rewrite the workflows, so a maintainer reviews it and sets Verified by hand.
+CI runs on its own for patchsets that a `ci-trusted` member uploads. For anyone else, it starts after a `ci-trusted` member gives the current patchset Code-Review +1, and a new patchset with different code needs that +1 again.
 
 ## Before uploading
 

@@ -40,6 +40,9 @@ pub struct ThemeManifest {
    pub light_tokens: BTreeMap<String, String>,
    #[serde(default, skip_serializing_if = "Option::is_none")]
    pub radius_scale: Option<f32>,
+   /// WGSL shaders by name, which the shader-background plugin draws.
+   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+   pub shaders:      BTreeMap<String, String>,
 }
 
 fn normalize_map(input: BTreeMap<String, String>) -> BTreeMap<String, String> {
@@ -72,6 +75,7 @@ impl From<ThemeManifest> for ThemeSpec {
          dark:         normalize_map(manifest.dark_tokens),
          light:        normalize_map(manifest.light_tokens),
          radius_scale: manifest.radius_scale.filter(|v| (0.0..=2.5).contains(v)),
+         has_shader:   manifest.shaders.contains_key("background"),
       }
    }
 }

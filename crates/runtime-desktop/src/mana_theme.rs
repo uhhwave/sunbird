@@ -49,6 +49,7 @@ use phoenix_themes::{
    load_config,
    read_contained_theme,
    save_config,
+   spec::LOWEST_BACKGROUND,
    valid_theme_file,
 };
 use serde::Serialize;
@@ -60,6 +61,7 @@ use serde::Serialize;
 const COLOR_RING_SLOTS: usize = 8;
 
 type SetGlobalFn = unsafe extern "C" fn(*mut c_void, *mut u8);
+type PoolSetFn = unsafe extern "C" fn(usize, *mut u8, *mut c_void);
 type SyncPoolFn = unsafe extern "C" fn(*const c_void, *mut c_void) -> bool;
 type SyncThemeFn = unsafe extern "C" fn(*mut c_void);
 type DropInPlaceFn = unsafe extern "C" fn(*mut u8);
@@ -90,6 +92,8 @@ impl Hooks {
 /// forward `incoming` even before `HOOKS` is populated.
 static ORIG_SET_GLOBAL: AtomicUsize = AtomicUsize::new(0);
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
+/// `pool_set`'s trampoline, published like [`ORIG_SET_GLOBAL`].
+static ORIG_POOL_SET: AtomicUsize = AtomicUsize::new(0);
 static PENDING_APPLY: AtomicBool = AtomicBool::new(false);
 /// Lock-free active `--radius-scale` factor (`f32::NAN` bits = unset), synced
 /// from the resolved active mode's palette.
@@ -184,15 +188,22 @@ impl AlignedBuf {
 /// Pre-resolved dark and light palettes so the UI-thread detours never parse
 /// CSS or expand `var()` chains under the state lock.
 struct CachedSpec {
-   dark:  ResolvedPalette,
-   light: ResolvedPalette,
+   dark:   ResolvedPalette,
+   light:  ResolvedPalette,
+   /// Whether the theme has a `@shader background` to show through its
+   /// surfaces.
+   shader: bool,
 }
 
 impl CachedSpec {
    fn from_spec(spec: &ThemeSpec) -> Option<Self> {
       let dark = spec.resolve(ThemeMode::Dark);
       let light = spec.resolve(ThemeMode::Light);
-      (dark.is_active() || light.is_active()).then_some(Self { dark, light })
+      (dark.is_active() || light.is_active()).then_some(Self {
+         dark,
+         light,
+         shader: spec.has_shader,
+      })
    }
 
    const fn for_mode(&self, base_mode: ThemeMode) -> &ResolvedPalette {
@@ -405,6 +416,22 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       layout: found.layout,
       dummy_colors,
    });
+   match found.pool_set {
+      // SAFETY: runs during `prepare` like the `set_global` hook, and
+      // `pool_set_detour` matches `pool_set`'s signature.
+      Some(pool_set) => {
+         match unsafe { image.hook_entry(pool_set, pool_set_detour as *const () as usize) } {
+            Ok(trampoline) => ORIG_POOL_SET.store(trampoline, Ordering::Release),
+            Err(err) => log::warn!("mana theme pool_set: {err}"),
+         }
+      },
+      None => {
+         log::warn!(
+            "mana theme: no window theme pool setter, windows with their own theme keep Discord's \
+             colors"
+         );
+      },
+   }
    log::info!(
       "mana theme: hooked set_global @ {:#x} (size {:#x}, colors {:#x}, get_mut {:#x})",
       found.set_global,
@@ -1145,6 +1172,26 @@ fn request_apply() {
       PENDING_APPLY.store(true, Ordering::Release);
       crate::modal::force_redraw();
    }
+   crate::backdrop::check_soon();
+}
+
+/// Whether the theme showing has a `@shader background`.
+pub fn background_shader() -> bool {
+   STATE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .active_spec
+      .as_ref()
+      .is_some_and(|spec| spec.shader)
+}
+
+/// Applies the theme showing again when it has a background shader, after
+/// whether one draws changed.
+pub fn backdrop_changed() {
+   if background_shader() && HOOKS.get().is_some() {
+      PENDING_APPLY.store(true, Ordering::Release);
+      crate::modal::force_redraw();
+   }
 }
 
 /// Drains any pending off-thread theme change on the GPUI UI thread with live
@@ -1180,7 +1227,7 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
       };
       let base_mode = base.base_mode;
       let (colors, mode, hits, radius) =
-         build_active_colors(hooks, base, state.active_spec.as_ref());
+         build_active_colors(hooks, &base.colors, base_mode, state.active_spec.as_ref());
       let radius_bits = sync_radius_scale(radius);
       let radius_changed = radius_bits != state.flushed_radius_bits;
       // Avoid replacing an unmodified theme on a no-op clear or a theme whose
@@ -1277,6 +1324,73 @@ unsafe extern "C" fn set_global_detour(app: *mut c_void, incoming: *mut u8) {
          unsafe { (hooks.orig_set_global)(app, incoming) };
       }
    }
+}
+
+/// Discord's theme setters store a window's own `ManaTheme` here instead of
+/// installing it with `set_global` while that window draws, and the window
+/// then draws with it, so it gets the Sunbird theme too.
+unsafe extern "C" fn pool_set_detour(index: usize, theme: *mut u8, app: *mut c_void) {
+   let mut orig = ORIG_POOL_SET.load(Ordering::Acquire);
+   while orig == 0 {
+      std::thread::yield_now();
+      orig = ORIG_POOL_SET.load(Ordering::Acquire);
+   }
+   if let Some(hooks) = HOOKS.get()
+      && !theme.is_null()
+      && !IN_DETOUR.with(Cell::get)
+      && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+         patch_window_theme(hooks, theme);
+      }))
+      .is_err()
+   {
+      log::error!("mana theme: panic inside pool_set_detour");
+   }
+   // SAFETY: `orig` is `pool_set`'s trampoline, given Discord's arguments with
+   // `theme` still an owned `ManaTheme`.
+   unsafe { std::mem::transmute::<usize, PoolSetFn>(orig)(index, theme, app) };
+}
+
+/// Replaces the `ManaTheme` at `theme` with a copy carrying the active Sunbird
+/// colors, the way [`handle_set_global`] does for the global.
+fn patch_window_theme(hooks: &Hooks, theme: *mut u8) {
+   // SAFETY: `pool_set` takes an owned `hooks.size`-byte `ManaTheme` by pointer.
+   let incoming = unsafe { std::slice::from_raw_parts(theme, hooks.size) };
+   let Some(colors) = valid_theme_ref(hooks, incoming)
+      .then(|| read_semantic_colors(hooks, incoming))
+      .flatten()
+   else {
+      return;
+   };
+   let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+   // A window's theme cloned from one patched here or by `set_global` holds
+   // Sunbird's colors, so Discord's own come from the global's snapshot.
+   let (base, base_mode) = match &state.base {
+      Some(base) if is_own_color_ptr(hooks, &state, incoming) => {
+         (base.colors.clone(), base.base_mode)
+      },
+      _ => {
+         let mode = detect_mode(hooks, &colors);
+         (colors, mode)
+      },
+   };
+   let (table, _, hits, _) =
+      build_active_colors(hooks, &base, base_mode, state.active_spec.as_ref());
+   if hits == 0 {
+      return;
+   }
+   let mut snapshot = snapshot_base_raw(hooks, incoming);
+   let patched = make_patched_theme(hooks, &mut state, &snapshot, &table);
+   drop(state);
+   // SAFETY: `snapshot` owns the `ThemeRef` and `pre_filter` counts
+   // `snapshot_base_raw` added, and `theme` is Discord's owned theme, whose
+   // fields `patched` no longer shares once its own counts were taken.
+   unsafe {
+      (hooks.drop_in_place)(snapshot.as_mut_ptr());
+      (hooks.drop_in_place)(theme);
+   }
+   // SAFETY: `theme` has `hooks.size` writable bytes, now dropped, and
+   // `patched` is an owned `ManaTheme` of that size moved into it.
+   unsafe { std::ptr::copy_nonoverlapping(patched.as_bytes().as_ptr(), theme, hooks.size) };
 }
 
 fn valid_theme_ref(hooks: &Hooks, incoming: &[u8]) -> bool {
@@ -1376,7 +1490,7 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
       let orig_grad = base.orig_gradient_tag;
       let orig_static = base.orig_static_colors_ptr;
       let (colors, mode, hits, radius) =
-         build_active_colors(hooks, base, state.active_spec.as_ref());
+         build_active_colors(hooks, &base.colors, base_mode, state.active_spec.as_ref());
       sync_radius_scale(radius);
       let patched = if hits > 0 {
          Some(make_patched_theme(hooks, &mut state, &base_raw, &colors))
@@ -1572,19 +1686,30 @@ fn publish_color_table(state: &mut ThemeState, table: &AlignedBuf) -> *const u8 
    slot.as_ptr().cast::<u8>()
 }
 
-/// Applies pre-resolved `spec` (if present) onto `base.colors` via Discord's
-/// `get_mut`, returning the mutated table, effective mode, count of matched
-/// Mana tokens, and resolved `--radius-scale`.
+/// Applies pre-resolved `spec` (if present) onto `base` colors in `base_mode`
+/// via Discord's `get_mut`, returning the mutated table, effective mode, count
+/// of matched Mana tokens, and resolved `--radius-scale`.
 fn build_active_colors(
    hooks: &Hooks,
-   base: &BaseSnapshot,
+   base: &AlignedBuf,
+   base_mode: ThemeMode,
    spec: Option<&CachedSpec>,
 ) -> (AlignedBuf, ThemeMode, usize, Option<f32>) {
-   let mut table = base.colors.clone();
+   let mut table = base.clone();
    let Some(spec) = spec else {
-      return (table, base.base_mode, 0, None);
+      return (table, base_mode, 0, None);
    };
-   let resolved = spec.for_mode(base.base_mode);
+   let mut resolved = spec.for_mode(base_mode);
+   // Its surfaces are translucent for the shader under them, and with none
+   // drawing the window behind Discord would show through instead.
+   let opaque;
+   if spec.shader && !crate::backdrop::drawn() {
+      let lowest = lookup_token_mut(hooks.get_mut, &mut table, LOWEST_BACKGROUND)
+         // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside `table`.
+         .map_or(Color::rgb(0, 0, 0), |ptr| Color::from_rgba_u32(unsafe { ptr.read() }));
+      opaque = resolved.opaque(lowest);
+      resolved = &opaque;
+   }
    let mut hits = 0usize;
    for (name, color) in &resolved.tokens {
       if let Some(ptr) = lookup_token_mut(hooks.get_mut, &mut table, name) {

@@ -138,6 +138,9 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    actions
 }
 
+/// HSLA red for a plugin whose patch this Discord build lacks.
+const BROKEN: [f32; 4] = [0.0, 0.85, 0.68, 1.0];
+
 /// A plugin's card: its name, description and desktop support on the left,
 /// the gear or info icon and its switch on the right.
 fn card(b: &Builder, plugin: &PluginInfo) -> RawDiv {
@@ -156,12 +159,17 @@ fn card(b: &Builder, plugin: &PluginInfo) -> RawDiv {
          crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().positive, None);
       b.chip(label, tint, 0.16)
    });
-   let any = compat.is_some() || chip.is_some();
+   let broken = plugin.state.is_on() && !crate::holds::missing(&plugin.name).is_empty();
+   let broken_chip = broken.then(|| b.chip("Broken on this Discord build", BROKEN, 0.14)).flatten();
+   let any = compat.is_some() || chip.is_some() || broken_chip.is_some();
    let mut badges = b.h_row(6.0, false);
    if let Some(badge) = compat {
       badges = b.push_div(badges, badge);
    }
    if let Some(chip) = chip {
+      badges = b.push_div(badges, chip);
+   }
+   if let Some(chip) = broken_chip {
       badges = b.push_div(badges, chip);
    }
    let badge = any.then_some(badges);

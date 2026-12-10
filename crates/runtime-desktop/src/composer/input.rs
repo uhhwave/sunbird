@@ -36,6 +36,9 @@ use crate::{
 
 thread_local! {
    pub(super) static FIELD_DRAWN: Cell<bool> = const { Cell::new(false) };
+   /// Whether the bar drew its suggestion list, which takes Enter.
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   pub(super) static LIST_DRAWN: Cell<bool> = const { Cell::new(false) };
 }
 
 static INPUT: OnceLock<ComposerInput> = OnceLock::new();
@@ -80,6 +83,25 @@ pub fn insert(desktop: &Desktop, text: &str) -> Result<(), UiRefusal> {
       Duration::from_secs(1),
       super::buttons::invalidate_composers,
    )
+}
+
+pub fn located() -> bool {
+   INPUT.get().is_some()
+}
+
+/// Inserts `text` into `channel`'s message box when it next draws, for
+/// GPUI's own thread, which [`insert`] refuses since it waits on that draw.
+pub fn queue(channel: u64, text: &str) {
+   let (done, _) = mpsc::channel();
+   PENDING
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .push(Edit {
+         channel,
+         text: Arc::new(text.to_owned()),
+         done,
+      });
+   super::buttons::invalidate_composers();
 }
 
 /// [`DRAWN`], once a message box was drawn.
@@ -149,11 +171,17 @@ pub(super) unsafe fn apply(pane: usize, channel: usize, window: usize, cx: usize
       return;
    }
    DRAWN.store(channel as u64, Ordering::Relaxed);
+   let pane = ptr::with_exposed_provenance::<u8>(pane);
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   crate::ctrl_enter::message_box_drawn(
+      // SAFETY: the pane owns its editor `Entity`, which opens with its id.
+      unsafe { pane.add(input.editor).cast::<u64>().read_unaligned() },
+      LIST_DRAWN.get(),
+   );
    let mut pending = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
    if !pending.iter().any(|edit| edit.channel == channel as u64) {
       return;
    }
-   let pane = ptr::with_exposed_provenance::<u8>(pane);
    let cx = ptr::with_exposed_provenance::<*mut c_void>(cx);
    let edits: Vec<_> = pending
       .extract_if(.., |edit| edit.channel == channel as u64)

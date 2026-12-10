@@ -490,10 +490,12 @@ impl Permissions {
    /// `res://ic_mana_id` and inline SVG paths load nothing.
    #[must_use]
    pub fn image(&self, uri: &str) -> bool {
-      // URL parsers drop tabs and newlines anywhere in a URL, so
-      // `h\nttps://` is still a web image, and its hosts are read from the
-      // same cleaned string.
-      let cleaned = uri.trim_start().replace(['\t', '\n', '\r'], "");
+      // URL parsers drop leading C0 controls and spaces, and tabs and
+      // newlines anywhere in a URL, so `\u{1}h\nttps://` is still a web
+      // image, and its hosts are read from the same cleaned string.
+      let cleaned = uri
+         .trim_start_matches(|c: char| c <= ' ' || c.is_whitespace())
+         .replace(['\t', '\n', '\r'], "");
       let lower = cleaned.to_ascii_lowercase();
       if !["http:", "https:", "//"]
          .iter()
@@ -587,6 +589,9 @@ mod tests {
       assert!(!none.image("h\nttps://example.org/cover.png"));
       assert!(!none.image("ht\ttp://example.org/cover.png"));
       assert!(!none.image("/\r\n/example.org/cover.png"));
+      // They also drop leading C0 controls and spaces.
+      assert!(!none.image("\u{1}https://example.org/cover.png"));
+      assert!(!none.image("\u{1f} //example.org/cover.png"));
       // The hosts are read from the same string the scheme is, so a Discord
       // link later on doesn't vouch for a split one before it.
       assert!(!none.image("h\nttps://example.org/cover.png#https://discord.com/"));

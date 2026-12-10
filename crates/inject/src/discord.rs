@@ -24,6 +24,20 @@ const CLIENTS: [&str; 4] = [
    "DiscordPTB.exe",
 ];
 
+/// Whether `path` is Phoenix's executable in `app`, by any of its names.
+pub fn is_client(app: &Path, path: &Path) -> bool {
+   let named = path.file_name().is_some_and(|name| {
+      CLIENTS.iter().any(|client| name.eq_ignore_ascii_case(client))
+         || client(app)
+            .and_then(|exe| exe.file_name().map(|exe| exe.eq_ignore_ascii_case(name)))
+            .unwrap_or(false)
+   });
+   named
+      && path
+         .parent()
+         .is_some_and(|dir| dir.as_os_str().eq_ignore_ascii_case(app.as_os_str()))
+}
+
 /// Directory name for a developer-picked manifest build that bypasses the
 /// downgrade guard.
 const MANUAL: &str = "manual";
@@ -39,6 +53,65 @@ pub fn client(app: &Path) -> Option<PathBuf> {
          .filter(|exe| exe.is_file())
          .max_by_key(|exe| installed(exe))
    })
+}
+
+/// Phoenix's executable in `app`. Electron Discord shares its names, in
+/// `app-<version>` and as Squirrel's stub beside `Update.exe`, but keeps its
+/// media engine under `modules`, while every Phoenix build (2498 and
+/// 100825) has `discord_media.exe` beside the executable.
+pub fn phoenix(app: &Path) -> Option<PathBuf> {
+   let marked = app.join("discord_media.exe").is_file()
+      || app.join("discord-packaging.json").is_file();
+   if !marked || app.join("Update.exe").exists() {
+      return None;
+   }
+   client(app)
+}
+
+/// The folder holding Phoenix's executable in `dir`: its `app` for an install
+/// folder like the official installer's, else `dir` itself.
+pub fn app_in(dir: &Path) -> Option<PathBuf> {
+   let app = dir.join("app");
+   if phoenix(&app).is_some() {
+      Some(app)
+   } else {
+      phoenix(dir).map(|_| dir.to_owned())
+   }
+}
+
+/// Phoenix installs under `local` and `local\Programs`, including each
+/// channel's `phoenix-<version>` directories. The official install comes first.
+pub fn installs(local: &Path) -> Vec<PathBuf> {
+   let mut found: Vec<PathBuf> = app_in(&local.join("DiscordPhoenix")).into_iter().collect();
+   for root in [local.to_owned(), local.join("Programs")] {
+      let Ok(entries) = fs::read_dir(&root) else {
+         continue;
+      };
+      for entry in entries.flatten() {
+         let dir = entry.path();
+         let versioned = fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+               let entry = entry.ok()?;
+               parts(entry.file_name().to_str()?.strip_prefix("phoenix-")?)?;
+               let app = entry.path();
+               phoenix(&app).map(|_| app)
+            });
+         for app in app_in(&dir).into_iter().chain(versioned) {
+            if !found.contains(&app) {
+               found.push(app);
+            }
+         }
+      }
+   }
+   found
+}
+
+/// `exe`'s dotted version, for showing.
+pub fn version(exe: &Path) -> Option<String> {
+   let parts = installed(exe)?;
+   Some(parts.iter().map(ToString::to_string).collect::<Vec<_>>().join("."))
 }
 
 /// The executable `discord-packaging.json` names, when it is a file in `app`.
@@ -214,6 +287,77 @@ mod tests {
       assert!(parts("2.0.100825") > parts("0.1.0.2498"));
       assert!(parts("2.0.131072") > parts("2.0.100825"));
       assert_eq!(parts("0.1.0.2498.partial"), None);
+   }
+
+   #[test]
+   fn finds_phoenix_installs_only() {
+      let local = std::env::temp_dir().join(format!("sunbird-installs-{}", std::process::id()));
+      let official = local.join("DiscordPhoenix").join("app");
+      let script = local.join("Programs").join("Discord Phoenix");
+      let squirrel = local.join("DiscordCanary");
+      let electron = squirrel.join("app-1.0.9200");
+      let canary = squirrel.join("phoenix-2.0.101333");
+      let older_canary = squirrel.join("phoenix-2.0.100825");
+      let partial = squirrel.join("phoenix-2.0.101334.partial");
+      let development = local.join("DiscordDevelopment").join("phoenix-2.0.101056");
+      let stable = local.join("Discord").join("phoenix-2.0.100825");
+      let ptb = local
+         .join("Programs")
+         .join("DiscordPTB")
+         .join("phoenix-2.0.101056");
+      for dir in [
+         &official,
+         &script,
+         &electron,
+         &canary,
+         &older_canary,
+         &partial,
+         &development,
+         &stable,
+         &ptb,
+      ] {
+         fs::create_dir_all(dir).unwrap();
+      }
+      for exe in [
+         official.join("Discord.exe"),
+         official.join("discord_media.exe"),
+         script.join("DiscordDevelopment.exe"),
+         script.join("discord-packaging.json"),
+         squirrel.join("DiscordCanary.exe"),
+         squirrel.join("Update.exe"),
+         electron.join("DiscordCanary.exe"),
+         canary.join("DiscordCanary.exe"),
+         canary.join("discord-packaging.json"),
+         older_canary.join("DiscordCanary.exe"),
+         older_canary.join("discord_media.exe"),
+         partial.join("DiscordCanary.exe"),
+         partial.join("discord_media.exe"),
+         development.join("DiscordDevelopment.exe"),
+         development.join("discord_media.exe"),
+         stable.join("Discord.exe"),
+         stable.join("discord_media.exe"),
+         ptb.join("DiscordPTB.exe"),
+         ptb.join("discord_media.exe"),
+      ] {
+         fs::write(exe, "").unwrap();
+      }
+      let mut found = installs(&local);
+      assert_eq!(found.first(), Some(&official));
+      found.sort_unstable();
+      let mut expected = [
+         official,
+         script,
+         canary,
+         older_canary,
+         development,
+         stable,
+         ptb,
+      ];
+      expected.sort_unstable();
+      assert_eq!(found, expected);
+      assert_eq!(phoenix(&electron), None);
+      assert_eq!(phoenix(&squirrel), None);
+      fs::remove_dir_all(local).unwrap();
    }
 
    #[test]

@@ -13,8 +13,11 @@ use crate::{
       Op,
       Reg,
       Step,
+      Value,
+      flow::Val,
    },
    locate::{
+      ARG,
       CodePatch,
       arg_offset,
       arm64_b,
@@ -86,6 +89,7 @@ fn inlined_switch(ix: &Index<'_>, dialogs: &[Func<'_>], dialog: Reg) -> Found<Co
    let mut skips = Vec::new();
    for func in dialogs {
       let steps = seeded_steps(ix, func.flat_steps(), &[(dialog, 0)]);
+      let steps = reloaded(ix, steps);
       let regs = regs_of(ix, &steps);
       let field = |at: usize, base: Reg| arg_offset(regs[at][usize::from(base)]);
       for at in 0..steps.len() {
@@ -170,6 +174,72 @@ fn inlined_switch(ix: &Index<'_>, dialogs: &[Func<'_>], dialog: Reg) -> Found<Co
          ))
       },
    }
+}
+
+/// `steps` with each frame reload of a value [`seeded_steps`] seeded turned
+/// into the offset it reloads, since the walk keeps no memory. Windows arm64
+/// 2.0.100825 spills the dialog across a call and tests its destinations
+/// through the reload. A reload takes the last store to its slot before it.
+fn reloaded(ix: &Index<'_>, mut steps: Vec<Step>) -> Vec<Step> {
+   let sp = ix.isa.sp();
+   let regs = regs_of(ix, &steps);
+   let slot = |at: usize, base: Reg, offset: isize| {
+      match regs[at][usize::from(base)] {
+         Val::Stack(frame) if arg_offset(Val::Stack(frame)).is_none() => Some(frame + offset),
+         _ => None,
+      }
+   };
+   // `(slot, what it holds)`, in step order.
+   let mut stored = Vec::<(isize, Option<isize>)>::new();
+   for at in 0..steps.len() {
+      match steps[at].op {
+         Op::Store {
+            value: Value::Reg(value),
+            base,
+            offset,
+            size: 8,
+         } => {
+            if let Some(slot) = slot(at, base, offset) {
+               stored.push((slot, arg_offset(regs[at][usize::from(value)])));
+            }
+         },
+         Op::Store { base, offset, .. } => {
+            if let Some(slot) = slot(at, base, offset) {
+               stored.push((slot, None));
+            }
+         },
+         Op::StorePair {
+            base, offset, size, ..
+         } => {
+            if let Some(slot) = slot(at, base, offset) {
+               stored.push((slot, None));
+               stored.push((slot + isize::from(size), None));
+            }
+         },
+         Op::Load {
+            reg,
+            base,
+            offset,
+            size: 8,
+         } => {
+            let held = slot(at, base, offset).and_then(|slot| {
+               stored
+                  .iter()
+                  .rfind(|&&(stored, _)| stored == slot)
+                  .and_then(|&(_, held)| held)
+            });
+            if let (Some(held), Val::Stack(now)) = (held, regs[at][usize::from(sp)]) {
+               steps[at].op = Op::Offset {
+                  reg,
+                  base: sp,
+                  offset: ARG + held - now,
+               };
+            }
+         },
+         _ => {},
+      }
+   }
+   steps
 }
 
 /// Whether `start` tests `len == 1` on a `Vec` field of `dialog`, reads that

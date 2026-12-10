@@ -1347,6 +1347,36 @@ impl Image<'static> {
       detour: usize,
       return_arg: Option<u32>,
    ) -> Result<usize, crate::Error> {
+      // SAFETY: forwarded from the caller.
+      unsafe { self.hook_through(addr, &crate::arm64::sret_callee(detour, return_arg)) }
+   }
+
+   /// [`Self::hook_sret_entry`] for a function that takes all eight argument
+   /// registers, which reach `detour` after the slot with `x7` on the stack,
+   /// as [`crate::arm64::sret_callee_full`] passes them.
+   ///
+   /// # Safety
+   ///
+   /// As for [`Self::hook_sret_entry`].
+   #[cfg(arm64_desktop)]
+   pub unsafe fn hook_sret_entry_full(
+      &self,
+      addr: usize,
+      detour: usize,
+   ) -> Result<usize, crate::Error> {
+      // SAFETY: forwarded from the caller.
+      unsafe { self.hook_through(addr, &crate::arm64::sret_callee_full(detour)) }
+   }
+
+   /// Hooks `addr` with the sret callee thunk `entry` and returns its
+   /// original behind an sret caller thunk.
+   ///
+   /// # Safety
+   ///
+   /// `entry` hands `addr`'s calls to a detour with its ABI, slot first, and
+   /// `addr` starts a function.
+   #[cfg(arm64_desktop)]
+   unsafe fn hook_through(&self, addr: usize, entry: &[u8]) -> Result<usize, crate::Error> {
       use crate::Hook as _;
 
       let no_memory = || {
@@ -1356,8 +1386,7 @@ impl Image<'static> {
             message: "no memory for the sret thunks".to_owned(),
          }
       };
-      let entry =
-         jit_copy(&crate::arm64::sret_callee(detour, return_arg)).ok_or_else(no_memory)?;
+      let entry = jit_copy(entry).ok_or_else(no_memory)?;
       let (target, entry) = self.hook_targets(addr, entry)?;
       // SAFETY: forwarded from the caller, `entry` moves `x8` first.
       let hook = unsafe { crate::Inline::attach(target, entry) }?;
@@ -2383,6 +2412,60 @@ mod sret_thunk_tests {
       // SAFETY: the thunk takes `Native`'s shape and hands it to `x86_style`.
       let entered = unsafe { std::mem::transmute::<usize, Native>(entry) };
       assert_eq!(entered(1, 2, 3, 4, 5), Big([5, 4, 3, 2, 1, 7]));
+   }
+
+   type X86Full =
+      unsafe extern "C" fn(*mut Big, u64, u64, u64, u64, u64, u64, u64, u64) -> *mut Big;
+   type NativeFull = extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64) -> Big;
+
+   const extern "C" fn native_full(
+      one: u64,
+      two: u64,
+      three: u64,
+      four: u64,
+      five: u64,
+      six: u64,
+      seven: u64,
+      eight: u64,
+   ) -> Big {
+      Big([one, two, three, four, five + six + seven, eight])
+   }
+
+   const unsafe extern "C" fn x86_full(
+      out: *mut Big,
+      one: u64,
+      two: u64,
+      three: u64,
+      four: u64,
+      five: u64,
+      six: u64,
+      seven: u64,
+      eight: u64,
+   ) -> *mut Big {
+      // SAFETY: the callee thunk passes the caller's return slot.
+      unsafe { out.write(Big([eight, seven, six, five, four + three + two, one])) };
+      out
+   }
+
+   #[test]
+   fn full_thunks_carry_the_eighth_argument() {
+      let caller = super::sret_caller(native_full as *const () as usize).expect("jit");
+      // SAFETY: the thunk has `X86Full`'s shape and calls `native_full`.
+      let call = unsafe { std::mem::transmute::<usize, X86Full>(caller) };
+      let mut out = Big([0; 6]);
+      // SAFETY: `out` is a valid return slot.
+      let back = unsafe { call(&raw mut out, 1, 2, 3, 4, 5, 6, 7, 8) };
+      assert_eq!(back, &raw mut out);
+      assert_eq!(out, Big([1, 2, 3, 4, 18, 8]));
+
+      let entry = super::jit_copy(&crate::arm64::sret_callee_full(
+         x86_full as *const () as usize,
+      ))
+      .expect("jit");
+      // SAFETY: the thunk takes `NativeFull`'s shape and hands it to
+      // `x86_full`.
+      let entered = unsafe { std::mem::transmute::<usize, NativeFull>(entry) };
+      assert_eq!(entered(1, 2, 3, 4, 5, 6, 7, 8), Big([8, 7, 6, 5, 9, 1]));
    }
 
    #[test]

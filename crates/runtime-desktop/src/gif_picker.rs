@@ -79,8 +79,11 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       } {
          let _ = ROW_CHILD.set(orig);
          log::info!("gif picker: hooked the header row @ {site:#x}");
-         return;
       }
+      // Where the render adds the row, `search_bar` names the last children
+      // copy after the bar's builder (a `Vec` on Windows and Linux
+      // 2.0.100825), which the bar detour must not take for a `Div`.
+      return;
    }
    hook_bar(image, &found);
 }

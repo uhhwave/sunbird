@@ -238,6 +238,25 @@ pub fn channel_guild(files: &Path, channel: u64) -> Option<u64> {
    (guild != 0).then_some(guild)
 }
 
+/// `channel`'s type as Discord numbers it, from the channel Phoenix keeps.
+#[must_use]
+pub fn channel_type(files: &Path, channel: u64) -> Option<u16> {
+   #[derive(serde::Deserialize)]
+   struct Channel {
+      #[serde(rename = "type")]
+      kind: u16,
+   }
+   let rows = query(
+      &database(files).ok()?,
+      "SELECT v FROM channels WHERE k LIKE ? LIMIT 1",
+      &[format!("%:{channel:0>20}")],
+   )
+   .ok()?;
+   serde_json::from_str::<Channel>(rows.first("v")?.text()?)
+      .ok()
+      .map(|channel| channel.kind)
+}
+
 /// Runs `sql` with `args` bound to its `?`s.
 pub fn query(database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
    crate::platform()
